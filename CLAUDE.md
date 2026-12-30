@@ -38,6 +38,34 @@ Production is live at **https://zugzwang-theory.com/** and runs on a **Hostinger
 - **Deploy flow** (`task deploy:vps`): SSH in → `git pull` → rebuild backend + frontend Docker images → copy frontend static files → restart containers
 - Production DB password is set via `POSTGRES_PASSWORD` env var (see `.env.production.example`)
 
+### VPS maintenance and hardening
+
+The VPS is shared with carnetdecuisine (`~/carnetdecuisine/docs/DESIGN.md` §11 has the same notes). State as of 2026-12-30:
+
+- **OS**: Ubuntu 26.04 LTS (supported to 2031), upgraded from 25.10, which had stopped getting fixes.
+- **Updates**: `unattended-upgrades` installs security fixes nightly and reboots at 04:00 when needed (`/etc/apt/apt.conf.d/52local-unattended`). Docker's apt repo must be enabled for 26.04 (`/etc/apt/sources.list.d/`) or Docker stops getting updates.
+- **SSH**: `/etc/ssh/sshd_config.d/99-hardening.conf`: keys only (`PasswordAuthentication no`, `KbdInteractiveAuthentication no`), `PermitRootLogin prohibit-password` (deploys log in as root with a key), `MaxAuthTries 3`.
+- **Firewall**: `ufw` opens only 22, 80 and 443, plus the Hostinger hPanel firewall. Docker bypasses `ufw` for published ports, so always publish on `127.0.0.1`.
+- **fail2ban**: `sshd` jail bans IPs after repeated failures (`fail2ban-client status sshd`).
+- **Containers**: the backend runs as uid 10001 (`backend/Dockerfile`). `task deploy:vps` pulls postgres and builds with `--pull`.
+- **nginx**: `server_tokens off` and security headers in `nginx/zugzwang.conf`. Deploys do not copy it: after a change, `diff` against `/etc/nginx/sites-available/zugzwang.conf`, copy, then `nginx -t && systemctl reload nginx`.
+
+**Cron jobs** (on the VPS, in `/etc/cron.d/`; recreate them if the VPS is reinstalled):
+
+| File | When | Command | Log |
+|---|---|---|---|
+| `/etc/cron.d/zugzwang-refresh` | Sunday 05:15 | `/root/Zugzwang/scripts/refresh-images.sh` | `/var/log/zugzwang-refresh.log` |
+| `/etc/cron.d/carnetdecuisine-refresh` | Sunday 05:00 | `/root/carnetdecuisine/scripts/refresh-images.sh` | `/var/log/carnetdecuisine-refresh.log` |
+
+Each script pulls fresh base images, rebuilds, and restarts the containers, so OS-level fixes in the images land even without a deploy. They run after 04:00 to avoid an automatic reboot. Create them with:
+
+```sh
+echo '15 5 * * 0 root /root/Zugzwang/scripts/refresh-images.sh >> /var/log/zugzwang-refresh.log 2>&1' > /etc/cron.d/zugzwang-refresh
+echo '0 5 * * 0 root /root/carnetdecuisine/scripts/refresh-images.sh >> /var/log/carnetdecuisine-refresh.log 2>&1' > /etc/cron.d/carnetdecuisine-refresh
+```
+
+Check with `ls /etc/cron.d/` and `tail /var/log/zugzwang-refresh.log`. certbot renewal and apt updates run as systemd timers (`systemctl list-timers`), not cron files.
+
 ## Architecture
 
 Monorepo with a Rust/Axum backend (`backend/`) and SvelteKit 5 frontend (`frontend/`). PostgreSQL 16 via docker-compose.
