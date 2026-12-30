@@ -113,8 +113,9 @@ tasks:
           set -e &&
           cd /root/Zugzwang &&
           git pull &&
-          docker compose -f docker-compose.prod.yml build &&
-          docker build -t zugzwang-frontend ./frontend &&
+          docker compose -f docker-compose.prod.yml pull --ignore-buildable &&
+          docker compose -f docker-compose.prod.yml build --pull &&
+          docker build --pull -t zugzwang-frontend ./frontend &&
           CONTAINER=$(docker create zugzwang-frontend /bin/true) &&
           rm -rf /var/www/zugzwang &&
           docker cp $CONTAINER:/build /var/www/zugzwang &&
