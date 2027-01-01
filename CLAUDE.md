@@ -38,6 +38,10 @@ Production is live at **https://zugzwang-theory.com/** and runs on a **Hostinger
 - **Deploy flow** (`task deploy:vps`): SSH in → `git pull` → rebuild backend + frontend Docker images → copy frontend static files → restart containers
 - Production DB password is set via `POSTGRES_PASSWORD` env var (see `.env.production.example`)
 
+### Planned move to k3s (K06)
+
+Zugzwang will move from compose to the k3s cluster that carnetdecuisine's Flux manages (platform story K06 in `~/carnetdecuisine/docs/us/k3s/`). The detailed stories, their order and the open decisions are in `docs/us/k06/`. Until the cutover story (K06-09) is done, everything in this section still applies.
+
 ### VPS maintenance and hardening
 
 The VPS is shared with carnetdecuisine (`~/carnetdecuisine/docs/DESIGN.md` §11 has the same notes). State as of 2026-12-30:
