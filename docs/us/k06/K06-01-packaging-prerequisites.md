@@ -1,6 +1,6 @@
 # K06-01: Packaging prerequisites
 
-Status: to do. Depends on: none. Decisions: D2 (frontend serving). Refs: K06 (out of scope: "no application change beyond what packaging needs"), P§3 (image refresh), P§3.2 K02 (GIT_SHA label, digest pinning), P§5.
+Status: to do. Depends on: none. Can start now (no cluster needed). Decisions: D2 (frontend serving). Folds in question 4 (toolchain ages) from [open-decisions.md](open-decisions.md), because K06-02's grype gate would otherwise block on the first scan. Refs: K06 (out of scope: "no application change beyond what packaging needs"), P§3 (image refresh), P§3.2 K02 (GIT_SHA label, digest pinning), P§5.
 
 ## Story
 **As** the operator,
@@ -37,6 +37,11 @@ Status: to do. Depends on: none. Decisions: D2 (frontend serving). Refs: K06 (ou
   - `pid`, `client_body_temp_path` and the other temp paths under `/tmp`, so the root filesystem can be read-only (the chart mounts an `emptyDir` on `/tmp`).
   - `GET /healthz` returns 200 from nginx itself (`access_log off`).
   - Same `GIT_SHA` and source labels. No `APT_REFRESH`: the image is Alpine, so `apk upgrade` runs behind an `APK_REFRESH` argument.
+- **Runtime and toolchain upgrade**, before CI exists, so K06-02's gate does not fail on day one:
+  - Backend builder `rust:<current stable>-trixie`, pinned through `rust-toolchain.toml` (K06-02 reads the same file). Runtime `debian:trixie-slim` (Debian 13, full security support). Build and runtime on the same Debian release, so glibc matches.
+  - Frontend build stage on the current Node Active LTS (Node 26 at the time of writing; check the release schedule), with the same version in CLAUDE.md ("Frontend requires Node >= …"), in the Taskfile's `frontend:check-node`, and in the CI setup (K06-02). The final image is nginx-unprivileged, so Node never ships. This upgrade is about supported tooling and `npm` advisories, not the runtime image.
+  - `cargo update` within the current semver ranges, and `npm update` within the lockfile's ranges. `cargo test` and `npm run check` must pass. No major version bump of a dependency in this story.
+  - **Scan baseline**: `task image:scan` (syft and grype pinned by digest, copied from carnetdecuisine's Taskfile) runs locally on both new images. The result is written in the story's evidence: no fixable High or Critical left, or each remaining one named with the reason it cannot be fixed yet (then K06-02 cannot start until it is fixed or the operator accepts a documented exception).
 - **Local parity**: `task backend:run` and `task frontend:run` are unchanged. New tasks `task image:backend` and `task image:frontend` build the images locally the way CI does (K06-02 reuses them).
 
 ## Acceptance criteria
@@ -46,6 +51,8 @@ Status: to do. Depends on: none. Decisions: D2 (frontend serving). Refs: K06 (ou
 - **Given** `LOG_FORMAT=json`, **then** every log line is valid JSON with `level`, `target`, `fields.message` and a timestamp, and contains no ANSI escape.
 - **Given** the frontend image run with `docker run --read-only --tmpfs /tmp -u 101 -p 8080:8080`, **then** `/`, `/repertoire/<uuid>` (SPA fallback) and `/stockfish.wasm` (with `Content-Type: application/wasm`) are served, and the engine initialises in a browser pointed at it through the Vite proxy or a local nginx.
 - **Given** the backend image run with `--read-only --tmpfs /tmp -u 10001`, **then** it starts and serves.
+- **Given** both new images, **when** `task image:scan` runs locally, **then** grype reports no fixable High or Critical vulnerability (or the evidence lists each exception accepted by the operator).
+- **Given** the upgraded toolchain, **then** `cargo test`, `npm run check` and `npm run build` pass, and the app works on a phone viewport through `task start`.
 - **Given** two builds a week apart with the same commit and `APT_REFRESH` changed, **then** the apt layer is rebuilt (not from cache).
 - `cargo test` covers the readiness handler (pool down, pool up) and the JSON log switch. `npm run check` passes.
 
@@ -53,10 +60,10 @@ Status: to do. Depends on: none. Decisions: D2 (frontend serving). Refs: K06 (ou
 1. Backend: `/healthz`, `/readyz`, `/api/health`, connection retry, graceful shutdown, `LOG_FORMAT`. Tests.
 2. `backend/Dockerfile`: `APT_REFRESH`, `apt-get upgrade`, labels, `.dockerignore`.
 3. `frontend/Dockerfile` and `frontend/nginx.conf` (D2), `.dockerignore`.
-4. Taskfile: `image:backend`, `image:frontend`.
-5. CLAUDE.md: API table (`/api/health`), health endpoints, migrations-at-startup note, image layout.
+4. Taskfile: `image:backend`, `image:frontend`, `image:scan`.
+5. Toolchain upgrade (Rust, Node, trixie), dependency updates within ranges, local scan baseline in the evidence.
+6. CLAUDE.md: Node version, API table (`/api/health`), health endpoints, migrations-at-startup note, image layout.
 
 ## Out of scope
 - OTLP instrumentation (D13).
-- Base image changes: `rust:1.88`, `debian:bookworm-slim`, `node:25` (see "Questions" in [open-decisions.md](open-decisions.md)). `node:25` is only the build stage, so it does not ship.
 - Hashing session tokens, the `Secure` cookie flag, the CORS `Any` policy (in "Questions", not packaging).

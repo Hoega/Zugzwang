@@ -4,6 +4,8 @@ These decisions are the operator's to take. Each one has the options, their trad
 
 Status on 2027-01-01: all open.
 
+**Review, 2027-01-01**: a review of the K06 plan agreed with the recommendations of D1 to D10 and D12 to D19. **This is not the operator's decision**: each stays open until the operator confirms it, and then the outcome is written under it. Notes from that review are under D8, D10, D11 and D12.
+
 ## D1. Postgres: plain StatefulSet or the CloudNativePG operator
 
 Blocks: K06-04 (and the shape of K06-06).
@@ -98,7 +100,9 @@ Blocks: K06-06.
 - **A. Exclude session data from the daily dumps** (`--exclude-table-data=sessions`; the table definition stays) (recommended). A restore from backup signs everyone out, and nothing else is lost. The migration dump (K06-08) **keeps** sessions, so nobody has to sign in again after the cutover.
 - **B. Include them.** A restore keeps people signed in, but every copy of every dump, off-host ones included, is a credential store.
 
-Recommendation: **A**. Either way, off-host copies are encrypted (K06-06). Hashing session tokens in the database is the real fix: it is an application change, out of scope, and listed as a question.
+Recommendation: **A**. Either way, off-host copies are encrypted (K06-06).
+
+**Moot once [K06-11](K06-11-session-token-hashing.md) is done** (the review's advice: hash the tokens before the cutover). With only hashes in `sessions`, every dump is complete and no exclusion is needed. D8 only matters if K06-11 is dropped or delayed past K06-06.
 
 ## D9. Backup schedule and retention
 
@@ -116,7 +120,7 @@ Before it is decided:
 - **A. Interim manual copy** (recommended): the operator copies the latest dump to the laptop with `scp`, encrypted with `age` to a key kept in the password manager, right before the cutover and then weekly, with a calendar reminder. It is honest about being manual, and it is the "weekly pull to the laptop" option of P§9.1 done by hand, so nothing is wasted.
 - **B. Wait for P§9.1 before the cutover.** Cleanest, but it couples K06 to a platform decision. Today, compose has no off-host backup either.
 
-Recommendation: **A**, plus a `ZugzwangBackupOffHostStale` alert once P§9.1 automates the copy.
+Recommendation: **A**, plus a `ZugzwangBackupOffHostStale` alert once P§9.1 automates the copy. Review note: A is a stopgap; P§9.1 remains the real fix.
 
 ## D11. Long-term probe on the public domain
 
@@ -128,6 +132,8 @@ Blocks: K06-07 (long-term part only; the cutover uses a laptop loop in any case)
 
 Recommendation: **A**. It is a change in carnetdecuisine, and the prober stays read-only.
 
+Review note: A depends on carnetdecuisine's OBS US 07 (the prober), which is not built yet. Until it exists, K06-07 relies on Traefik metrics, pod logs and pod readiness, and the cutover on the laptop probe loop.
+
 ## D12. Where Zugzwang's alert rules live
 
 Blocks: K06-07.
@@ -136,6 +142,8 @@ Blocks: K06-07.
 - **B. A `PrometheusRule` in Zugzwang's chart.** The app owns its alerts (the platform-team pattern), but Zugzwang's CI would need `promtool` and its own tests, and the rules would be split over two repositories.
 
 Recommendation: **A** for now, runbooks in this repository (`docs/runbooks/`). Move to B if Zugzwang grows its own SLOs.
+
+Review note: B is a reasonable alternative, because the rules then version with the app. Either works. A keeps `promtool` tests and a single routing file.
 
 ## D13. OTLP traces and metrics from the backend
 
@@ -187,7 +195,7 @@ Blocks: K06-04.
 
 The backend and frontend get a fresh build every week (K06-02). Postgres is a third-party image: pinned by tag and digest in git, it never changes on its own (with `IfNotPresent`, a floating tag would not update either).
 
-- **A. Pin `postgres:16.<minor>-bookworm@sha256:…` in the chart values, with a weekly CI job that scans the pinned image with grype (report only) and opens nothing, and a monthly manual bump** (recommended). Bumping is a commit, and a minor bump is a pod restart (seconds of API errors, announced or not: D15's users barely notice).
+- **A. Pin `postgres:16.<minor>-trixie@sha256:…` in the chart values, with a weekly CI job that scans the pinned image with grype (report only) and opens nothing, and a monthly manual bump** (recommended). Bumping is a commit, and a minor bump is a pod restart (seconds of API errors, announced or not: D15's users barely notice).
 - **B. Renovate** to propose the bumps. Better, but Renovate works through pull requests. The operator does not use them in carnetdecuisine (carnet CLAUDE.md), and Zugzwang's history shows direct pushes to `main`.
 
 Recommendation: **A** now, and B if the operator starts using pull requests.
@@ -205,15 +213,17 @@ Recommendation: **A**. It is the one place where a second repository enters the 
 
 ## Questions (not decisions, but answers change the stories)
 
-1. **Default account from migration 003.** `003_users_and_sessions.sql` inserts a user with the password `changeme`. Does production still have that account with that password? If so, fix it (change the password or delete the account) before the cutover, independently of K06: the migration would carry it into the cluster.
-2. **Session tokens in clear** (`sessions.token`). Hashing them (store SHA-256 of the token, compare hashes) makes every dump and backup much less sensitive. It is an application change, so it is out of K06 scope. Do you want it as a separate story before or after K06?
-3. **Session cookie without `Secure`** and **CORS `allow_origin(Any)`**. Harmless behind host nginx's HTTPS redirect today, but worth fixing. Its own story, or K07 (when TLS moves to Traefik)?
-4. **Toolchain ages.**
-   - Node 25 (CLAUDE.md, `frontend/Dockerfile`) reached end of life in June 2026.
-   - `rust:1.88` is from mid-2025.
-   - `debian:bookworm-slim` left Debian's regular security support in June 2026 (LTS continues to 2028).
-   None of them blocks K06: Node only builds, and grype gates the runtime image. Should K06-01 move the images to current versions (Node 24 LTS or 26, a current Rust, `trixie-slim`), or should that be a separate story? Recommended: separate, right after K06-02, so CI's scan shows the before and after.
+1. **Default account from migration 003: check production now, independently of K06.** `003_users_and_sessions.sql` creates user `default` (id `00000000-0000-0000-0000-000000000001`) with the password `changeme`. The check needs no login and sends no credential: if the stored hash is still the one the migration wrote, the password was never changed. Read-only, on the VPS:
+
+   `docker compose -f /root/Zugzwang/docker-compose.prod.yml exec -T db psql -U zugzwang -d zugzwang -tAc "SELECT username, password_hash = '\$argon2id\$v=19\$m=19456,t=2,p=1\$EKhZgOG2wAY+i4dUmV/6xw\$G2nKzxje8vjk4zHlsjWgzWGbD9BQPEEKUMaT8cR8Z94' AS still_changeme FROM users WHERE id = '00000000-0000-0000-0000-000000000001'"`
+
+   - `t`: the default password is live. Change it now (sign in as `default`, then `POST /api/auth/change-password` from the UI), or delete the account if nobody uses it. Its repertoires belong to it (migration 003 moved the pre-auth repertoires there), so check before deleting.
+   - `f`: the password was changed.
+   - no row: the account is gone.
+2. ~~**Session tokens in clear**~~: now [K06-11](K06-11-session-token-hashing.md), before the cutover (review's advice).
+3. ~~**Session cookie without `Secure`, CORS `Any`**~~: now [K06-12](K06-12-cookie-and-cors.md), soon, not K07 (review's advice: the site is already HTTPS-only, so the missing flag is a bug today).
+4. ~~**Toolchain ages**~~: folded into [K06-01](K06-01-packaging-prerequisites.md). The review pointed out that grype would likely fail K06-02's gate on the first scan otherwise.
 5. **Who uses Zugzwang?** Registration is open. Besides the operator, are there users to announce the window to, and through which channel (D15)?
 6. **Is `LICHESS_API_TOKEN` still needed?** The explorer proxy works anonymously with lower rate limits. If it is not needed, `zugzwang-env` and one secret disappear.
-7. **Pull requests.** Zugzwang's history shows direct pushes to `main`, like carnetdecuisine. Keep it that way (CI's `pull_request` trigger stays for forks of the public repository)?
-8. **Where K06 evidence goes.** carnetdecuisine's stories keep their evidence inline. Same here (an "Evidence" section appended to each story when done)?
+7. **Pull requests.** Default applied (review's suggestion, operator to object if wrong): keep pushing to `main`, no pull requests. CI's `pull_request` trigger stays for forks of the public repository.
+8. **Where K06 evidence goes.** Default applied (same): inline, in an "Evidence" section of each story. Written into the README's definition of done.

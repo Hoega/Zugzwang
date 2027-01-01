@@ -1,6 +1,6 @@
 # K06-07: Telemetry
 
-Status: to do. Depends on: K06-05, carnet OBS US 08 (stack on the VPS). Decisions: D11, D12, D13. Refs: OBS§7 (stack: Collector DaemonSet reading every pod's logs, kube-prometheus-stack, Loki, Tempo), OBS§7.5 (Kubernetes self-monitoring, Traefik PodMonitor), OBS§9 (privacy), OBS§11 (dashboards, runbooks), K06 (acceptance: "the Zugzwang workloads appear in the observability stack").
+Status: to do. Depends on: K06-05, carnet OBS US 08 (stack on the VPS). The long-term probe (D11 A) depends on carnetdecuisine's OBS US 07 (the prober), **not built yet**: until it exists, this story delivers Traefik metrics, pod logs, Postgres metrics, backup alerts, and the laptop probe for the cutover. Decisions: D11, D12, D13. Refs: OBS§7 (stack: Collector DaemonSet reading every pod's logs, kube-prometheus-stack, Loki, Tempo), OBS§7.5 (Kubernetes self-monitoring, Traefik PodMonitor), OBS§9 (privacy), OBS§11 (dashboards, runbooks), K06 (acceptance: "the Zugzwang workloads appear in the observability stack").
 
 ## Story
 **As** the operator,
@@ -33,7 +33,7 @@ Status: to do. Depends on: K06-05, carnet OBS US 08 (stack on the VPS). Decision
 
   | Alert | Condition | Severity |
   |---|---|---|
-  | `ZugzwangDown` | probe fails 5 min in a row (D11), or no Ready backend pod for 5 min | notify |
+  | `ZugzwangDown` | no Ready backend or frontend pod for 5 min (`kube_deployment_status_replicas_available`); once OBS US 07 exists, also the probe failing 5 min in a row (D11) | notify |
   | `ZugzwangHighErrorRate` | Traefik 5xx over 5 % of `/api` requests for 10 min, with at least 20 requests (low traffic: no alert on 1 error out of 3) | notify |
   | `ZugzwangPostgresDown` | `pg_up == 0` or the exporter absent for 5 min | notify |
   | `ZugzwangPostgresConnectionsHigh` | connections over 80 % of `max_connections` for 15 min | digest |
@@ -44,7 +44,7 @@ Status: to do. Depends on: K06-05, carnet OBS US 08 (stack on the VPS). Decision
   No SLO for Zugzwang in K06: writing CUJs and SLOs like OBS§2 and §3 is its own story, if the operator wants one.
 - **Probe on the public domain**:
   - **For the cutover** (any D11 choice): `scripts/probe.sh`, run on the laptop: `curl` every 2 s on `https://zugzwang-theory.com/` and `/api/health`, logging timestamp, status and latency to a file. This is how K06-09 measures downtime against the budget.
-  - **Long term (D11, recommended A)**: carnetdecuisine's prober gets a Zugzwang target: unauthenticated GETs of `/` (checks the app's root element is in the HTML) and `/api/health` (checks `{"status":"ok"}`), every 60 s, `synthetic=true`, never a write. It feeds `ZugzwangDown`.
+  - **Long term (D11, recommended A), after OBS US 07**: carnetdecuisine's prober gets a Zugzwang target: unauthenticated GETs of `/` (checks the app's root element is in the HTML) and `/api/health` (checks `{"status":"ok"}`), every 60 s, `synthetic=true`, never a write. It feeds `ZugzwangDown`.
 - **Deploy annotations**: carnetdecuisine's `flux-notifications.yaml` Alert for the Grafana provider includes the `zugzwang` HelmReleases (`eventSources` in namespace `zugzwang`). The Flux failure rules (`FluxReconciliationFailing`, `HelmReleaseUpgradeFailed`) already match every namespace: check they fire for `zugzwang`.
 - **Dashboard** `zugzwang.json` (carnetdecuisine `deploy/observability/dashboards/`, or this repository if D12 is B): rows for availability (probe), Traefik RED per component, Postgres, backups (last success, size), pods (memory against limit, restarts), and a Loki panel with the backend's errors. Deploy annotations on every panel.
 - **Kubernetes self-monitoring**: allowlist `zugzwang/image-digest` in kube-state-metrics' `metricLabelsAllowlist` next to `carnet/image-digest` (OBS§7.5).
@@ -57,7 +57,7 @@ Status: to do. Depends on: K06-05, carnet OBS US 08 (stack on the VPS). Decision
 - **Given** a HelmRelease upgrade of `zugzwang`, **then** a Grafana annotation shows the chart version and the app SHA.
 - **Given** a week of logs, **then** a search for `@` in Zugzwang's streams finds no e-mail address, and no session token appears.
 - `promtool test rules` covers each new alert (firing and not firing, including the low-traffic guard on the error-rate alert).
-- The cutover probe script runs and writes a parseable log, and the prober target shows in the CUJ overview's synthetic row (with D11 A).
+- The cutover probe script runs and writes a parseable log. The prober target (D11 A) is checked when OBS US 07 lands, not in this story's done criteria.
 
 ## Tasks
 1. Chart: `service.name` annotations, PodMonitor behind a switch.

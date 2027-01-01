@@ -4,6 +4,8 @@ Status: to do. Depends on: K06-03. **Blocked on D1** (StatefulSet or CloudNative
 
 This story is written for **D1 option A, a plain StatefulSet** (the recommendation). If the operator picks CloudNativePG, the rules on storage, version, sizing, metrics and the kill test still apply, and the StatefulSet section is replaced by an operator install (HelmRelease in carnetdecuisine's `deploy/infrastructure`, its namespace and NetworkPolicies, its PodMonitor) and a `Cluster` object in the chart.
 
+**Cluster for testing**: carnetdecuisine's kind cluster is in use by the K05 work. Start the cluster part of this story once K05 releases it, or use `task k3s:dryrun` in `~/carnetdecuisine` after agreeing on it with whoever runs K05. Chart writing and `task k8s:check` need no cluster and can start earlier.
+
 ## Story
 **As** a Zugzwang user,
 **I want** my repertoires, review history and account stored in a database that survives restarts, upgrades and node reboots,
@@ -13,7 +15,7 @@ This story is written for **D1 option A, a plain StatefulSet** (the recommendati
 - **StatefulSet** `zugzwang-postgres`, in the chart behind `postgres.enabled`, released as `zugzwang-db` (D3):
   - `replicas: 1`, `serviceName: zugzwang-postgres` (headless) plus a ClusterIP Service `zugzwang-postgres` on 5432 for the backend.
   - `podManagementPolicy: OrderedReady`, `updateStrategy: RollingUpdate`. With one replica, an update means a restart: a few seconds of `/readyz` failing, then the backend's pool reconnects.
-  - **Image (D6, D18)**: `postgres:16.<minor>-bookworm@sha256:…`, the same major as compose. Use the same or a newer minor than compose runs (`SELECT version()` on the VPS, a K06-08 task). Pinned by tag and digest in `values.yaml` (in git, not written by CI), `IfNotPresent`. Bumped by hand (D18).
+  - **Image (D6, D18)**: `postgres:16.<minor>-trixie@sha256:…` (the Debian 13 variant, like the backend after K06-01), the same major as compose. Use the same or a newer minor than compose runs (`SELECT version()` on the VPS, a K06-08 task). Pinned by tag and digest in `values.yaml` (in git, not written by CI), `IfNotPresent`. Bumped by hand (D18).
 - **Storage (D7)**: `volumeClaimTemplates` with `storageClassName: local-path-retain` (carnetdecuisine infrastructure), `ReadWriteOnce`, request `2Gi`. `local-path` does not enforce the size, so the real guard is the disk alert plus a database-size alert (K06-07). `PGDATA=/var/lib/postgresql/data/pgdata` (a subdirectory, the image's documented convention).
 - **Pod Security `restricted` with the official image**: `runAsUser: 999`, `runAsGroup: 999`, `fsGroup: 999` (`fsGroupChangePolicy: OnRootMismatch`), `runAsNonRoot`, no capabilities, `RuntimeDefault` seccomp, `readOnlyRootFilesystem: true` with `emptyDir` on `/var/run/postgresql` (socket) and `/tmp`, and an `emptyDir` with `medium: Memory`, `sizeLimit: 64Mi`, on `/dev/shm` (it counts against the memory limit). Started as non-root, the entrypoint skips `gosu` and still initialises an empty `PGDATA` through `POSTGRES_USER=zugzwang`, `POSTGRES_DB=zugzwang` and `POSTGRES_PASSWORD` (Secret `zugzwang-db`). Check this on kind: it is the one place where the official image is not built for `restricted`.
 - **Configuration** (ConfigMap mounted as `postgresql.conf` includes, or `-c` arguments), sized to the memory limit:

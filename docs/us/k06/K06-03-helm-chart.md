@@ -2,6 +2,8 @@
 
 Status: to do. Depends on: K06-01 (images), K06-02 (to publish; local work can start before). Decisions: D2, D3. Refs: K01 and P§3.2 K01 (security baseline, kind), P§5, carnet `deploy/charts/carnetdecuisine`.
 
+**Cluster for testing**: carnetdecuisine's kind cluster is in use by the K05 work. Start the cluster part of this story once K05 releases it, or use `task k3s:dryrun` in `~/carnetdecuisine` after agreeing on it with whoever runs K05. Chart writing and `task k8s:check` need no cluster and can start earlier.
+
 ## Story
 **As** the operator,
 **I want** one chart that describes how Zugzwang runs, with the platform's security baseline and a NetworkPolicy per component,

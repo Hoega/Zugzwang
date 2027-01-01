@@ -11,6 +11,7 @@ Status: to do. Depends on: K06-08 (rehearsal less than 7 days old, and nothing c
 - **Announce** the window 7 days ahead and remind users the day before (D15). During the window, the maintenance page (D16) states the expected end time.
 - **Follow `docs/runbooks/zugzwang-cutover.md` exactly**. Any deviation is written in the runbook's log section with the time and the reason. If something is not in the runbook, it is a reason for rollback A, not for improvising.
 - **Go/no-go at T−30 min** (the runbook checklist), all required:
+  - K06-11 live in production (no raw session token in the migration dump); K06-12 recommended;
   - rehearsal done in the last 7 days;
   - cluster releases Ready;
   - backup and drill of the week passed;

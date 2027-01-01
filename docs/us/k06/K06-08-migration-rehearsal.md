@@ -1,6 +1,6 @@
 # K06-08: Migration rehearsal and cutover runbook
 
-Status: to do. Depends on: K06-05, K06-06, K06-07. Decisions: D6, D15, D16, D17. Refs: K06 (cutover rule and acceptance), K05 (the carnetdecuisine cutover pattern), carnet CLAUDE.md "Commands for the operator to paste".
+Status: to do. Depends on: K06-05, K06-06, K06-07, and K06-11 live in production (so no dump made here holds a usable session token). Decisions: D6, D15, D16, D17. Refs: K06 (cutover rule and acceptance), K05 (the carnetdecuisine cutover pattern), carnet CLAUDE.md "Commands for the operator to paste".
 
 ## Story
 **As** the operator,
@@ -28,7 +28,7 @@ The rehearsal measures each step. If the measured total goes over 10 minutes, th
   - host nginx's `client_max_body_size`.
   Record them in this story's evidence, with no personal data (counts only).
 - **Scripts** in this repository, copied to the VPS with `scp` and run with `sh` (no heredocs, one-line commands):
-  - `scripts/k8s/db-compare.sh <source> <target>`, where a source is `compose` or `cluster[:<db>]`. For every table in `public` (discovered, not hard-coded), it prints the row count and `md5(string_agg(t::text, '|' ORDER BY t::text))` with `SET TimeZone='UTC'`, plus `_sqlx_migrations` (version, checksum). It exits non-zero on any difference. Every table, `sessions` included: the migration dump keeps sessions (D8) so users stay signed in.
+  - `scripts/k8s/db-compare.sh <source> <target>`, where a source is `compose` or `cluster[:<db>]`. For every table in `public` (discovered, not hard-coded), it prints the row count and `md5(string_agg(t::text, '|' ORDER BY t::text))` with `SET TimeZone='UTC'`, plus `_sqlx_migrations` (version, checksum). It exits non-zero on any difference. Every table, `sessions` included: the migration dump keeps sessions so users stay signed in (with K06-11 they are hashes, so the dump is not a credential store).
   - `scripts/k8s/migrate-dump.sh`: `docker compose -f /root/Zugzwang/docker-compose.prod.yml exec -T db pg_dump -U zugzwang -d zugzwang -Fc` to `/root/zugzwang-migration/<UTC ts>.dump` (directory 0700, file 0600), then `pg_restore --list` to check it, then a checksum.
   - The restore uses `scripts/k8s/zugzwang-restore.sh --replace` (K06-06) with the migration dump.
   - `scripts/k8s/reverse-migrate.sh`, for rollback B: it first takes a safety dump of the compose database (its frozen pre-cutover state, kept with the migration dumps). Then it dumps the cluster database with the cluster's `pg_dump` (same major, D6), restores it into the compose database (`docker compose exec -T db` `dropdb --force`, `createdb`, `pg_restore`), and runs `db-compare.sh cluster compose`.
@@ -63,7 +63,7 @@ The rehearsal measures each step. If the measured total goes over 10 minutes, th
 
 ## Acceptance criteria
 - **Given** the rehearsal, **then** `db-compare.sh compose cluster` reports every table equal, migrations included, and a few known records (the operator's repertoires, their move counts, the latest review date) match.
-- **Given** the cluster restored from the rehearsal dump, **when** the operator signs in through the NodePort with a session cookie copied from the live site, **then** they are signed in (sessions migrated). Signing in with a password also works.
+- **Given** the cluster restored from the rehearsal dump, **when** the operator signs in through the NodePort with a session cookie copied from the live site, **then** they are signed in (session hashes migrated). Signing in with a password also works.
 - **Given** the timed rehearsal, **then** steps 1 to 9 fit in 10 minutes, and the measured durations are written in the runbook.
 - **Given** rollback A rehearsed on the test server block, **then** the switch back to `compose` serves within 5 minutes with no failed `nginx -t`.
 - **Given** rollback B rehearsed into the scratch compose project, **then** `db-compare.sh cluster compose-rehearsal` reports equal.

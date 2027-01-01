@@ -1,6 +1,6 @@
 # K06-02: CI: build, scan, sign, push to GHCR
 
-Status: to do. Depends on: K06-01. Decisions: D5 (package visibility), D18 (Postgres image scan). Refs: K02 and P§3.2 K02 (the model), P§3 (delivery, registry, image refresh), carnet `.github/workflows/ci.yml`.
+Status: to do. Depends on: K06-01 (including its runtime upgrade and clean local scan baseline: without them, the gate fails on the first run). Decisions: D5 (package visibility), D18 (Postgres image scan). Refs: K02 and P§3.2 K02 (the model), P§3 (delivery, registry, image refresh), carnet `.github/workflows/ci.yml`.
 
 ## Story
 **As** the operator,
@@ -44,7 +44,7 @@ Status: to do. Depends on: K06-01. Decisions: D5 (package visibility), D18 (Post
 - A failing `cargo test` on `main` stops `publish`.
 
 ## Tasks
-1. `rust-toolchain.toml`. Taskfile: `backend:check`, `frontend:check`, `image:scan` (pinned syft and grype, copied from carnet's Taskfile), `chart:package` for local builds.
+1. Taskfile: `backend:check`, `frontend:check`, `chart:package` for local builds (`rust-toolchain.toml` and `image:scan` come from K06-01).
 2. `scripts/chart-version.sh`.
 3. `.github/workflows/ci.yml`: `checks`, `audit`, `publish` (two images, chart last), weekly `scan-thirdparty` step, concurrency, pinned actions.
 4. First run. Set up the GHCR packages: private, linked to the repository.
@@ -53,4 +53,3 @@ Status: to do. Depends on: K06-01. Decisions: D5 (package visibility), D18 (Post
 
 ## Out of scope
 - Deploying (K06-05). Image signature verification in the cluster (K08 option, shared with carnetdecuisine).
-- Moving the build toolchain off `rust:1.88`, `node:25` and `bookworm` (questions in [open-decisions.md](open-decisions.md)).
