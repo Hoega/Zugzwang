@@ -8,6 +8,7 @@ use tower_cookies::{Cookie, Cookies};
 use uuid::Uuid;
 
 use crate::auth::{self, AuthUser};
+use crate::config;
 use crate::error::AppError;
 use crate::models::user::User;
 
@@ -44,20 +45,33 @@ struct UserInfo {
     username: String,
 }
 
-fn set_session_cookie(cookies: &Cookies, token: &str) {
-    let mut cookie = Cookie::new("session", token.to_string());
+const SESSION_COOKIE: &str = "session";
+
+/// The session cookie: HttpOnly, SameSite=Lax, 30 days, and Secure unless
+/// COOKIE_SECURE=false (K06-12).
+fn session_cookie(token: &str, secure: bool) -> Cookie<'static> {
+    let mut cookie = Cookie::new(SESSION_COOKIE, token.to_string());
     cookie.set_http_only(true);
     cookie.set_same_site(tower_cookies::cookie::SameSite::Lax);
+    cookie.set_secure(secure);
     cookie.set_path("/");
     cookie.set_max_age(tower_cookies::cookie::time::Duration::days(30));
-    cookies.add(cookie);
+    cookie
+}
+
+/// Clears the session cookie, with the same attributes as the one it replaces.
+fn cleared_session_cookie(secure: bool) -> Cookie<'static> {
+    let mut cookie = session_cookie("", secure);
+    cookie.set_max_age(tower_cookies::cookie::time::Duration::ZERO);
+    cookie
+}
+
+fn set_session_cookie(cookies: &Cookies, token: &str) {
+    cookies.add(session_cookie(token, config::cookie_secure()));
 }
 
 fn clear_session_cookie(cookies: &Cookies) {
-    let mut cookie = Cookie::new("session", "");
-    cookie.set_path("/");
-    cookie.set_max_age(tower_cookies::cookie::time::Duration::ZERO);
-    cookies.add(cookie);
+    cookies.add(cleared_session_cookie(config::cookie_secure()));
 }
 
 async fn register(
@@ -159,7 +173,7 @@ async fn logout(
     State(pool): State<PgPool>,
     cookies: Cookies,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    if let Some(cookie) = cookies.get("session") {
+    if let Some(cookie) = cookies.get(SESSION_COOKIE) {
         auth::delete_session(&pool, cookie.value()).await?;
     }
     clear_session_cookie(&cookies);
@@ -215,4 +229,40 @@ async fn me(State(pool): State<PgPool>, auth: AuthUser) -> Result<Json<AuthRespo
             username: user.username,
         },
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_cookie_attributes_secure() {
+        let c = session_cookie("tok", true).to_string();
+        for attr in [
+            "session=tok",
+            "HttpOnly",
+            "SameSite=Lax",
+            "Secure",
+            "Path=/",
+            "Max-Age=2592000",
+        ] {
+            assert!(c.contains(attr), "{attr} missing in {c}");
+        }
+    }
+
+    #[test]
+    fn session_cookie_without_secure_flag() {
+        let c = session_cookie("tok", false).to_string();
+        assert!(!c.contains("Secure"), "{c}");
+        assert!(c.contains("HttpOnly") && c.contains("SameSite=Lax"), "{c}");
+    }
+
+    #[test]
+    fn cleared_cookie_matches_and_expires() {
+        let c = cleared_session_cookie(true).to_string();
+        for attr in ["session=", "Secure", "Path=/", "Max-Age=0", "HttpOnly"] {
+            assert!(c.contains(attr), "{attr} missing in {c}");
+        }
+        assert!(!cleared_session_cookie(false).to_string().contains("Secure"));
+    }
 }

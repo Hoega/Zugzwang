@@ -12,7 +12,6 @@ use std::future::Future;
 use axum::Router;
 use routes::explorer::ExplorerState;
 use tower_cookies::CookieManagerLayer;
-use tower_http::cors::{Any, CorsLayer};
 
 #[tokio::main]
 async fn main() {
@@ -28,14 +27,10 @@ async fn main() {
         lichess_token: config.lichess_api_token,
     };
 
-    let cors = CorsLayer::new()
-        .allow_origin(Any)
-        .allow_methods(Any)
-        .allow_headers(Any);
-
-    let app = routes::create_router(pool.clone(), explorer_state)
-        .layer(cors)
-        .layer(CookieManagerLayer::new());
+    // No CORS layer: the SPA and the API share one origin (host nginx or the
+    // HTTPRoute in production, the Vite proxy locally). If a cross-origin client is
+    // ever needed, add an explicit origin allowlist, never `Any` (K06-12).
+    let app = routes::create_router(pool.clone(), explorer_state).layer(CookieManagerLayer::new());
 
     let addr = format!("{}:{}", config.host, config.port);
     tracing::info!("Starting server on {addr}");
