@@ -1,6 +1,6 @@
 # K06-01: Packaging prerequisites
 
-Status: to do. Depends on: none. Can start now (no cluster needed). Decisions: D2 (frontend serving). Folds in question 4 (toolchain ages) from [open-decisions.md](open-decisions.md), because K06-02's grype gate would otherwise block on the first scan. Refs: K06 (out of scope: "no application change beyond what packaging needs"), P§3 (image refresh), P§3.2 K02 (GIT_SHA label, digest pinning), P§5.
+Status: done (2027-01-02, branch `wip/k06-no-cluster`; nothing deployed). Depends on: none. Can start now (no cluster needed). Decisions: D2 (frontend serving). Folds in question 4 (toolchain ages) from [open-decisions.md](open-decisions.md), because K06-02's grype gate would otherwise block on the first scan. Refs: K06 (out of scope: "no application change beyond what packaging needs"), P§3 (image refresh), P§3.2 K02 (GIT_SHA label, digest pinning), P§5.
 
 ## Story
 **As** the operator,
@@ -67,3 +67,79 @@ Status: to do. Depends on: none. Can start now (no cluster needed). Decisions: D
 ## Out of scope
 - OTLP instrumentation (D13).
 - Hashing session tokens, the `Secure` cookie flag, the CORS `Any` policy (in "Questions", not packaging).
+
+## Evidence (2027-01-02)
+
+Commits: `90fb827` (toolchain pin, `cargo update`, fmt and clippy clean), `5715dbb` (health, retry, shutdown, logs), `bf48235` (images, Node 26, svelte-check fixes, Taskfile).
+
+**Decisions taken while building**
+- **Frontend runtime is `alpine:3.23` with Alpine's `nginx` package, not `nginxinc/nginx-unprivileged`** (D2 stays A: a static image served by nginx). The first scan of `nginx-unprivileged:1.30-alpine` failed the gate: nginx 1.30.6 with 3 fixable Critical and 1 High (`CVE-2026-123634`, `-113425`, `-121810`, `-118899`, fixed in 1.30.7). That image was last built 2026-10-19 and its nginx comes from nginx.org's repository, so `apk upgrade` cannot fix it. Alpine's own nginx (1.28.3) scans clean and gets fixes from the weekly `APK_REFRESH` rebuild, the same model as carnet's `alpine:3.23`. Runs as uid 101, gid 102 (Alpine's `nginx` user), with `nginx -e /dev/stderr` so no compiled-in log path is opened.
+- **Rust 1.101.0** (current stable, 2026-12-22) in `backend/rust-toolchain.toml` with `rustfmt` and `clippy`; builder `rust:1.101-trixie`. The file is not copied into the image (the image has no rustfmt or clippy, and rustup would download them at build time); `task backend:check-toolchain` fails if the two disagree on `x.y`.
+- **Node 26.15.1** (Active LTS): `node:26-alpine` build stage, `NODE_MAJOR: 26` in the Taskfile, `engines: node >=26` in `package.json` (`.npmrc` has `engine-strict`), `26.15.1` in CI. npm 11 on Node 26 skips unapproved install scripts (`stockfish`, `esbuild`): harmless, Stockfish is served from `static/` and esbuild uses its platform package.
+- **svelte-check had 20 errors before this story** (same count on Node 25 with the old lockfile), so `npm run check` did not pass. Fixed: `$page.params.id` is `string | undefined` in the current SvelteKit types, and the builder and drill pages used `onMount(async …)`, whose returned cleanup Svelte ignores, so the Stockfish worker was never destroyed. 68 warnings remain (deprecated `class:` directives after `npm update`); they do not fail the check.
+- The backend image no longer copies `migrations/`: `sqlx::migrate!` embeds them.
+- `task deploy:vps` copies the build from `/usr/share/nginx/html` (the old image had `/build`).
+
+**Health, retry, shutdown, logs** (debug binary, `LOG_FORMAT=json`, local Postgres 16)
+```
+--- up
+healthz 200 0.001107s
+readyz 200 0.001994s
+api/health 200 0.001534s
+--- db stopped
+healthz 200 0.000922s
+readyz 503 1.002158s
+api/health 503 1.002226s
+exit code after SIGTERM: 0
+--- start backend with db down, db up after 15s
+ready 1s after db start; pid alive: yes
+exit: 0
+--- all lines JSON?
+14 lines valid JSON, no ANSI
+```
+A retry line: `{"timestamp":"2027-01-02T12:11:37.904419Z","level":"WARN","fields":{"message":"database not reachable yet (pool timed out while waiting for an open connection), retrying in 500ms"},"target":"zugzwang::db"}`.
+
+In-flight request on SIGTERM: covered by `tests::graceful_shutdown_finishes_in_flight_requests` (a real TCP server, an 800 ms request in flight when shutdown starts: it completes with 200, the server stops, a new connection is refused). Not reproduced with a large PGN import against the binary.
+
+**Tests**: `cargo test`, 25 passed with `TEST_DATABASE_URL` (readiness with the pool down and up, JSON log switch, connect deadline, graceful shutdown, plus the K06-11 and K06-12 tests). Without `TEST_DATABASE_URL` the two database tests return early.
+
+**Images** (`task image:backend`, `task image:frontend`): `zugzwang-backend:local` 94.9 MB (Debian 13.8), `zugzwang-frontend:local` 26.4 MB (Alpine 3.23.8, nginx 1.28.3). Labels `org.opencontainers.image.source=https://github.com/Hoega/Zugzwang` and `.revision=<git sha>`; users `10001:10001` and `101:102`.
+
+Frontend, `docker run --read-only --tmpfs /tmp -u 101 -p 127.0.0.1:18080:8080`:
+```
+/: HTTP/1.1 200 OK Content-Type: text/html Cache-Control: no-cache
+/repertoire/6f1c2d7e-1111-4222-8333-444455556666: HTTP/1.1 200 OK Content-Type: text/html Cache-Control: no-cache
+/stockfish.wasm: HTTP/1.1 200 OK Content-Type: application/wasm Cache-Control: public, max-age=3600, must-revalidate
+/stockfish-worker.js: HTTP/1.1 200 OK Content-Type: application/javascript Cache-Control: public, max-age=3600, must-revalidate
+/healthz: HTTP/1.1 200 OK Content-Type: text/plain
+/_app/immutable/entry/start.C785-wXD.js: HTTP/1.1 200 OK Cache-Control: public, max-age=2592000, immutable
+Server: nginx
+```
+Backend, `docker run --read-only --tmpfs /tmp -u 10001`: `healthz 200`, `readyz 200`, `api/health 200`, `api/auth/me 401`; `docker stop` gives exit 0 after "Shutdown signal received".
+
+**Browser** (headless Chromium through Playwright; the shared Chrome DevTools session was busy). The frontend image behind a local nginx proxying `/api` to the backend, Pixel 7 profile: sign-up, `/api/auth/me` 200, a repertoire with `e2e4`, builder page engine ready in 0.4 s (eval `+0.3`), three `.wasm` responses `200 application/wasm`, `/api/training/<id>/next` 200, the drill page reaches variant selection, `/explorer` and the explorer proxy 200. The same run through Vite (the `task start` setup: backend on :3000, `vite dev` on :5173), desktop: same results, engine ready in 0.7 s. One console error in both: the 401 from the login page's `auth.check()` before sign-up (expected).
+
+**APT_REFRESH** (builds of the same commit):
+```
+--- APT_REFRESH=2027-01-10   (second build with the same value)
+#13 [stage-1 2/4] RUN apt...
+#13 CACHED
+#14 [builder 7/7] RUN cargo build app
+#14 CACHED
+--- APT_REFRESH=2027-01-17
+#12 [builder 4/7] RUN cargo build deps
+#12 CACHED
+#13 [builder 7/7] RUN cargo build app
+#13 CACHED
+#14 [stage-1 2/4] RUN apt...
+#14 0.175 apt refresh: 2027-01-17
+```
+
+**Scan baseline** (`task image:scan`, carnet's pinned syft v1.58.0 and grype v0.124.0), images of commit `1162c9a`:
+```
+backend: No vulnerabilities found
+frontend: No vulnerabilities found
+```
+No exception needed: K06-02 can start.
+
+**Checks**: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `npm run check` (0 errors) and `npm run build` pass on Rust 1.101.0 and Node 26.15.1.

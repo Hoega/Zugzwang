@@ -1,6 +1,6 @@
 # K06-02: CI: build, scan, sign, push to GHCR
 
-Status: to do. Depends on: K06-01 (including its runtime upgrade and clean local scan baseline: without them, the gate fails on the first run). Decisions: D5 (package visibility), D18 (Postgres image scan). Refs: K02 and P§3.2 K02 (the model), P§3 (delivery, registry, image refresh), carnet `.github/workflows/ci.yml`.
+Status: written and checked locally (2027-01-02, branch `wip/k06-no-cluster`, commit `4678c31`). **Never run on GitHub**: it needs a push to `main`; tasks 4 and 5 are open. Depends on: K06-01 (including its runtime upgrade and clean local scan baseline: without them, the gate fails on the first run). Decisions: D5 (package visibility), D18 (Postgres image scan). Refs: K02 and P§3.2 K02 (the model), P§3 (delivery, registry, image refresh), carnet `.github/workflows/ci.yml`.
 
 ## Story
 **As** the operator,
@@ -53,3 +53,50 @@ Status: to do. Depends on: K06-01 (including its runtime upgrade and clean local
 
 ## Out of scope
 - Deploying (K06-05). Image signature verification in the cluster (K08 option, shared with carnetdecuisine).
+
+## Evidence (2027-01-02, local only)
+
+**Decisions taken while building**
+- **Chart steps wait for K06-03.** `task k8s:check` (checks job), packaging, the digest pin, the "highest chart is this build" check and `scan-thirdparty` run only when `deploy/charts/zugzwang/Chart.yaml` (or `values.yaml`) exists (`hashFiles`). Until then `publish` pushes and signs both images, and the summary says "chart: none yet". `task chart:package` stops with "No chart at deploy/charts/zugzwang yet (K06-03 adds it)".
+- **Digests are written with yq** (`mikefarah/yq:4.55.1`, carnet's pinned version), not `sed`: the values have two nested `image.digest` keys, so carnet's single-line `sed` pattern is ambiguous. K06-03 must use `.backend.image.digest` and `.frontend.image.digest` (default `""`), and K06-04 `.postgres.image.repository` and `.postgres.image.digest`, which `scan-thirdparty` reads.
+- **The checks job runs a throwaway `postgres:16` service** (credentials `ci-test-only`, reachable from the job only), so the database tests of K06-01 and K06-11 run in CI. `cargo test` still needs no database without `TEST_DATABASE_URL`.
+- **Rust comes from `backend/rust-toolchain.toml`** through the runner's rustup: no setup action, so no action SHA outside carnet's list. No cargo cache action either (none in that list): the checks job compiles from scratch, a few minutes.
+- **Audit**: `cargo install cargo-audit --locked --version 0.23.0`, then `task audit`, which runs both audits and fails if either does (the job is `continue-on-error`).
+- **The identity check is two-sided**: after verifying with `https://github.com/Hoega/Zugzwang/.github/workflows/ci.yml@refs/heads/main`, the step fails if carnetdecuisine's identity also verifies.
+- **No README badge**: this repository has no root README (only `frontend/README.md`, SvelteKit's template). Task 6 is done in CLAUDE.md ("Commands" and a new "CI" section).
+
+**Static checks of the workflow**
+```
+actionlint 1.7.12 (rhysd/actionlint@sha256:b1934ee5…, shellcheck included): 0 errors, exit 0
+yaml ok, jobs: ['checks', 'audit', 'publish', 'scan-thirdparty'] | triggers: ['pull_request', 'push', 'schedule', 'workflow_dispatch']
+17 `uses:`, all pinned by 40-character SHA; set difference with carnetdecuisine's ci.yml: empty (same SHAs)
+no pull_request_target; secrets.GITHUB_TOKEN only in publish (registry login, helm push)
+```
+Permissions: workflow default `contents: read`; only `publish` has `packages: write` and `id-token: write`. `publish` runs only when `github.event_name != 'pull_request' && github.ref == 'refs/heads/main'`, after `checks` (so a failing `cargo test` stops it).
+
+**The jobs' tasks, run locally** (Rust 1.101.0, Node 26.15.1; Task 3.40.1 locally, 3.55.0 in CI):
+```
+task backend:check (with TEST_DATABASE_URL)  exit 0
+  Rust 1.101 in rust-toolchain.toml and backend/Dockerfile
+  test result: ok. 25 passed; 0 failed
+task frontend:check                           exit 0
+  svelte-check: 0 ERRORS 68 WARNINGS; vite build ✔ done
+task image:scan on both HEAD images           No vulnerabilities found (both)
+```
+
+**Gate test, locally** (`task image:scan IMAGE=debian:bookworm-20230612-slim`, what `scan_only_image` runs): non-zero exit, 92 fixable High or Critical rows, for example:
+```
+libgnutls30   3.7.9-2   3.7.9-2+deb12u7   deb   CVE-2026-33845   Critical
+perl-base     5.36.0-7  5.36.0-7+deb12u4  deb   CVE-2026-8376    Critical
+```
+
+**Audit, locally** (report only): `npm audit --omit=dev`: 0 vulnerabilities. `cargo audit`: 2 vulnerabilities and 1 warning, all in crates that are in `Cargo.lock` but not compiled (`cargo tree -e normal -i` prints nothing for them): `RUSTSEC-2026-0459` (`libsqlite3-sys`, sqlx's sqlite driver), `RUSTSEC-2023-0071` (`rsa`, sqlx's mysql driver), `RUSTSEC-2026-0543` (chrono unmaintained, warning). The image scan finds nothing. Backlog before making `audit` blocking: drop sqlx's unused drivers from the lockfile or record the ignores.
+
+**Left to verify on the first runs** (none of this can run without a push):
+1. First push to `main`: `checks` green on GitHub (rustup installs 1.101.0, the Postgres service, the npm cache), then `publish`. Time it: the acceptance target is 20 minutes with a warm cache; the first run has a cold one.
+2. GHCR packages created by that push: `zugzwang-backend`, `zugzwang-frontend`, `zugzwang-backend-cache`, `zugzwang-frontend-cache` (and `charts/zugzwang` after K06-03). Check that each is private (D5) and linked to the repository (the `org.opencontainers.image.source` label), so `GITHUB_TOKEN` can push to it next time. If GHCR refuses a first push, link the package by hand in its settings.
+3. `cosign verify` with the Zugzwang identity on both images, from the laptop (the negative check against carnet's identity runs in CI).
+4. Gate test: run the workflow manually with `scan_only_image=debian:bookworm-20230612-slim`: `publish` fails and names the packages, nothing is pushed.
+5. Weekly path: a manual run on `main` with no new commit gives new digests, and the build log shows `apt refresh: <date>` executed (not `CACHED`). The first Sunday run confirms the schedule's `timezone:` key.
+6. A pull request from a fork: `checks` and `audit` run, `publish` is skipped.
+7. After K06-03: the chart steps (yq pin, `helm push`, highest-version check), chart versions sorting in push order, and `task k8s:check` in `checks`.

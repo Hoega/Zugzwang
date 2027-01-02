@@ -1,6 +1,6 @@
 # K06-11: Hash session tokens in the database
 
-Status: to do. Depends on: none. **Must be live in production before K06-08** (the rehearsal dump). Not a k3s change: it is a prerequisite that makes every dump and backup safer. Decisions: makes D8 moot. Refs: `backend/src/auth.rs`, `backend/migrations/003_users_and_sessions.sql`, K06-06 ("dumps are sensitive").
+Status: built and tested locally (2027-01-02, branch `wip/k06-no-cluster`, commit `c71cd84`). **Not deployed**: task 2 (production) is the operator's. Depends on: none. **Must be live in production before K06-08** (the rehearsal dump). Not a k3s change: it is a prerequisite that makes every dump and backup safer. Decisions: makes D8 moot. Refs: `backend/src/auth.rs`, `backend/migrations/003_users_and_sessions.sql`, K06-06 ("dumps are sensitive").
 
 ## Story
 **As** a Zugzwang user,
@@ -39,3 +39,35 @@ Status: to do. Depends on: none. **Must be live in production before K06-08** (t
 ## Out of scope
 - Session expiry cleanup (expired rows are never deleted today; a small follow-up).
 - The cookie's `Secure` flag (K06-12).
+
+## Evidence (2027-01-02, local)
+
+**Rollback, corrected.** Rolling back only the code does **not** just sign everyone out. An image built before K06-11 does not start against a migrated database (sqlx refuses an applied migration it does not know, version 5), and its queries use the dropped `token` column. The rollback is `scripts/rollback-005-session-token-hash.sql` (deletes every session, drops `token_hash`, restores `token` and its index, removes version 5 from `_sqlx_migrations`), run with the backend stopped, then the old image starts. CLAUDE.md says so.
+
+**Upgrade with a live session** (fresh database; the pre-K06-11 binary applies migrations 1 to 4 and issues a real session; then the new binary):
+```
+{"user":{"id":"d5e12eed-…","username":"k0611user"}}
+old binary /me: 200
+sessions with raw token column: 1
+migrations: 1,2,3,4,5
+new binary /me with the same cookie: {"user":{"id":"d5e12eed-…","username":"k0611user"}} 200
+columns: id user_id expires_at created_at token_hash
+indexes: sessions_pkey idx_sessions_token_hash
+bad hashes: 0
+/me with a token_hash from the db as cookie: 401
+logout: {"ok":true} rows left: 0
+/me after logout: 401
+```
+
+**Rollback rehearsal** (same database, then forward again):
+```
+rollback applied
+old binary login: 200 me: 200
+roll forward again, same cookie: 200
+```
+
+**Tests**: `hash_token_matches_sha256_test_vectors` (FIPS 180-2 `abc` and empty-string vectors), `hash_token_is_deterministic_lowercase_hex`, and, with `TEST_DATABASE_URL`, `session_round_trip_stores_only_the_hash` (create, validate, stored value equals Postgres's `encode(sha256(convert_to(token, 'UTF8')), 'hex')`, the hash is refused as a cookie, delete by hash). CI runs the database test against a throwaway Postgres (K06-02).
+
+`sha2 0.10` added. D8 is marked moot in open-decisions.md.
+
+**Left for the operator**: deploy on compose and check that a session from before the deploy survives (task 2).
