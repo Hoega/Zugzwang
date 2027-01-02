@@ -2793,6 +2793,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "sha2",
  "shakmaty",
  "sqlx",
  "thiserror",

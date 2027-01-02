@@ -86,7 +86,7 @@ Monorepo with a Rust/Axum backend (`backend/`) and SvelteKit 5 frontend (`fronte
 - **Logs**: `LOG_FORMAT=json` gives one JSON object per line without ANSI (for Loki); the default stays human-readable. Never log a session token, a password or an e-mail.
 - **Route modules** (`routes/`): `health`, `auth`, `repertoires`, `moves`, `training`, `pgn`, `stats`, `bundle`, `explorer` — each exports a `router()` merged in `routes/mod.rs`
 - **Handler pattern**: all handlers return `Result<Json<T>, AppError>` where `AppError` (in `error.rs`) implements `IntoResponse` with proper HTTP status codes
-- **Authentication** (`auth.rs`): Argon2id password hashing, session tokens (32-byte random, base64, 30-day expiry) stored in DB, `AuthUser` extractor reads `session` cookie via `tower-cookies`. All routes except `/api/auth/*` and `/api/explorer/*` require `AuthUser`. Use `verify_ownership(pool, repertoire_id, user_id)` helper before accessing any repertoire.
+- **Authentication** (`auth.rs`): Argon2id password hashing, session tokens (32-byte random, base64, 30-day expiry). **Tokens are never stored in clear**: `sessions.token_hash` holds the lowercase hex SHA-256 of the cookie value (`hash_token`, migration 005), so a dump holds no usable credential. Migration 005 is one-way: running an image built before it needs `scripts/rollback-005-session-token-hash.sql` first (everyone signs in again). `AuthUser` extractor reads `session` cookie via `tower-cookies`. All routes except `/api/auth/*` and `/api/explorer/*` require `AuthUser`. Use `verify_ownership(pool, repertoire_id, user_id)` helper before accessing any repertoire.
 - **Models** (`models/`): `User`, `Repertoire`, `MoveNode`, `MoveTreeNode`, `ReviewState` — derive `sqlx::FromRow` and `Serialize`
 - **Services** (`services/`):
   - `validation.rs` — **shakmaty is the single source of truth for FEN**. `validate_move(fen, uci)` parses position, validates the move, returns canonical resulting FEN + SAN. The frontend must use the backend-returned FEN for subsequent API calls.
@@ -96,7 +96,7 @@ Monorepo with a Rust/Axum backend (`backend/`) and SvelteKit 5 frontend (`fronte
 
 ### Database Schema
 
-6 tables: `users` → `sessions` (auth), `users` → `repertoires` → `moves` (self-referencing adjacency list via `parent_id`) → `review_state` (1:1 with user-color moves) + `review_log` (every drill attempt). Cascading deletes throughout. All repertoires are scoped to a user via `user_id`.
+6 tables: `users` → `sessions` (auth, `token_hash` only), `users` → `repertoires` → `moves` (self-referencing adjacency list via `parent_id`) → `review_state` (1:1 with user-color moves) + `review_log` (every drill attempt). Cascading deletes throughout. All repertoires are scoped to a user via `user_id`.
 
 ### Frontend
 

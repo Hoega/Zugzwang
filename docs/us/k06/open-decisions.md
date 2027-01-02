@@ -104,7 +104,7 @@ Blocks: K06-06.
 
 Recommendation: **A**. Either way, off-host copies are encrypted (K06-06).
 
-**Moot once [K06-11](K06-11-session-token-hashing.md) is done** (the review's advice: hash the tokens before the cutover). With only hashes in `sessions`, every dump is complete and no exclusion is needed. D8 only matters if K06-11 is dropped or delayed past K06-06.
+**Moot: [K06-11](K06-11-session-token-hashing.md) is built (2027-01-02, live once deployed)** (the review's advice: hash the tokens before the cutover). With only hashes in `sessions`, every dump is complete and no exclusion is needed: K06-06 drops `--exclude-table-data=sessions`. D8 only matters if K06-11's deploy is delayed past K06-06.
 
 ## D9. Backup schedule and retention
 
