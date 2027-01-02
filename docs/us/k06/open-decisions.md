@@ -6,6 +6,8 @@ Status on 2027-01-01: all open.
 
 **Review, 2027-01-01**: a review of the K06 plan agreed with the recommendations of D1 to D10 and D12 to D19. **This is not the operator's decision**: each stays open until the operator confirms it, and then the outcome is written under it. Notes from that review are under D8, D10, D11 and D12.
 
+**Operator, 2027-01-02**: Zugzwang is low priority; best effort. The recommendations stand as working defaults, so whoever picks up a story applies them without asking again. Questions Q5 and Q6 stay open and do not block the early stories.
+
 ## D1. Postgres: plain StatefulSet or the CloudNativePG operator
 
 Blocks: K06-04 (and the shape of K06-06).
