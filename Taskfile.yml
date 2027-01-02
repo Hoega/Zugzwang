@@ -2,6 +2,17 @@ version: '3'
 
 dotenv: ['backend/.env']
 
+vars:
+  # Node major for local work, the frontend image and CI (K06-01): current Active LTS.
+  NODE_MAJOR: 26
+  # Image names for local builds; CI pushes ghcr.io/hoega/zugzwang-{backend,frontend}.
+  BACKEND_IMAGE: zugzwang-backend
+  FRONTEND_IMAGE: zugzwang-frontend
+  # SBOM and vulnerability scan (local and CI, K06-01/K06-02): the same pinned images
+  # as carnetdecuisine (PLATFORM.md §3.1).
+  SYFT: docker run --rm -v /var/run/docker.sock:/var/run/docker.sock anchore/syft:v1.58.0@sha256:1be4f32a53fdf0e20751603b88a26853044648089a017cc5cad7f5778a9fda03
+  GRYPE: docker run --rm -v grype-db:/root/.cache/grype -v "$PWD:/w:ro" -w /w anchore/grype:v0.124.0@sha256:4a04a5aa499cf7b31034a7a64adc098d642ab35b76535db878503dfacf8e9a77
+
 tasks:
   db:
     desc: Start PostgreSQL
@@ -34,12 +45,12 @@ tasks:
     cmd: cargo test
 
   frontend:check-node:
-    desc: Ensure Node >= 22
+    desc: Ensure Node >= {{.NODE_MAJOR}}
     silent: true
     cmd: |
       NODE_MAJOR=$(node -v | sed 's/v\([0-9]*\).*/\1/')
-      if [ "$NODE_MAJOR" -lt 25 ]; then
-        echo "Error: Node >= 25 required (found $(node -v)). Run 'nvm install 25' or 'nvm use 25'." >&2
+      if [ "$NODE_MAJOR" -lt {{.NODE_MAJOR}} ]; then
+        echo "Error: Node >= {{.NODE_MAJOR}} required (found $(node -v)). Run 'nvm install {{.NODE_MAJOR}}' or 'nvm use {{.NODE_MAJOR}}'." >&2
         exit 1
       fi
 
@@ -62,6 +73,45 @@ tasks:
     dir: frontend
     deps: [frontend:install]
     cmd: npm run build
+
+  # ---- Images (K06-01): built locally the way CI builds them (K06-02).
+
+  image:backend:
+    desc: "Build the backend image like CI. Usage: task image:backend [APT_REFRESH=yyyy-mm-dd] [TAG=...]"
+    vars:
+      APT_REFRESH: '{{.APT_REFRESH | default (now | date "2006-01-02")}}'
+      GIT_SHA:
+        sh: git rev-parse HEAD
+      TAG: '{{.TAG | default "local"}}'
+    cmd: >-
+      docker build --pull
+      --build-arg APT_REFRESH={{.APT_REFRESH}} --build-arg GIT_SHA={{.GIT_SHA}}
+      -t {{.BACKEND_IMAGE}}:{{.TAG}} backend
+
+  image:frontend:
+    desc: "Build the frontend image like CI. Usage: task image:frontend [APK_REFRESH=yyyy-mm-dd] [TAG=...]"
+    vars:
+      APK_REFRESH: '{{.APK_REFRESH | default (now | date "2006-01-02")}}'
+      GIT_SHA:
+        sh: git rev-parse HEAD
+      TAG: '{{.TAG | default "local"}}'
+    cmd: >-
+      docker build --pull
+      --build-arg APK_REFRESH={{.APK_REFRESH}} --build-arg GIT_SHA={{.GIT_SHA}}
+      -t {{.FRONTEND_IMAGE}}:{{.TAG}} frontend
+
+  image:scan:
+    desc: "Publish gate: CycloneDX SBOM of a local image (syft), then fail on fixable High or Critical vulnerabilities (grype). Usage: task image:scan IMAGE=zugzwang-backend:local [SBOM=sbom/backend.cdx.json]"
+    requires:
+      vars: [IMAGE]
+    vars:
+      SBOM: '{{.SBOM | default "sbom/image.cdx.json"}}'
+    cmds:
+      - mkdir -p "$(dirname '{{.SBOM}}')"
+      - '{{.SYFT}} "docker:{{.IMAGE}}" -q -o cyclonedx-json > "{{.SBOM}}"'
+      - echo "SBOM of {{.IMAGE}} in {{.SBOM}}"
+      # The table names each package, installed and fixed versions, and the CVE.
+      - '{{.GRYPE}} "sbom:{{.SBOM}}" --only-fixed --fail-on high'
 
   dev:
     desc: Start everything (db + backend + frontend)
@@ -118,7 +168,7 @@ tasks:
           docker build --pull -t zugzwang-frontend ./frontend &&
           CONTAINER=$(docker create zugzwang-frontend /bin/true) &&
           rm -rf /var/www/zugzwang &&
-          docker cp $CONTAINER:/build /var/www/zugzwang &&
+          docker cp $CONTAINER:/usr/share/nginx/html /var/www/zugzwang &&
           docker rm $CONTAINER &&
           docker compose -f docker-compose.prod.yml up -d
         '

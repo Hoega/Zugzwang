@@ -20,13 +20,16 @@ task frontend:build     # Build frontend for production
 task deploy:vps         # Deploy to production VPS (pull, rebuild, restart)
 task deploy:restart     # Restart production containers without rebuilding
 task deploy:quick       # Git add all, commit, and deploy (optional message: task deploy:quick -- "msg")
+task image:backend      # Build the backend image like CI (APT_REFRESH, GIT_SHA label)
+task image:frontend     # Build the frontend image like CI (APK_REFRESH, GIT_SHA label)
+task image:scan IMAGE=zugzwang-backend:local   # SBOM (syft) + grype gate: fails on fixable High/Critical
 ```
 
 Run a single backend test: `cd backend && cargo test test_name`
 
 Type-check frontend: `cd frontend && npm run check`
 
-Frontend requires Node >= 25 (`nvm use 25`). Backend runs on `:3000`, frontend on `:5173` with vite proxy forwarding `/api` to the backend.
+Frontend requires Node >= 26, the current Active LTS (`nvm use 26`; `NODE_MAJOR` in the Taskfile, `engines` in `package.json`). The Rust toolchain is pinned in `backend/rust-toolchain.toml` (same version as the `rust:<version>-trixie` builder in `backend/Dockerfile`). Backend runs on `:3000`, frontend on `:5173` with vite proxy forwarding `/api` to the backend.
 
 ## Deployment / Production
 
@@ -51,7 +54,7 @@ The VPS is shared with carnetdecuisine (`~/carnetdecuisine/docs/DESIGN.md` §11 
 - **SSH**: `/etc/ssh/sshd_config.d/99-hardening.conf`: keys only (`PasswordAuthentication no`, `KbdInteractiveAuthentication no`), `PermitRootLogin prohibit-password` (deploys log in as root with a key), `MaxAuthTries 3`.
 - **Firewall**: `ufw` is the **only** filter. The Hostinger hPanel firewall filters nothing: carnetdecuisine's K03 (2026-12-31) found `ufw` inactive and a test listener reachable from outside, then turned `ufw` on (default deny incoming and routed; allow 22, 80, 443 on IPv4 and IPv6; plus the k3s rules bound to `cni0`, `~/carnetdecuisine/docs/PLATFORM.md` §3.2 K03). Docker bypasses `ufw` for published ports, so always publish on `127.0.0.1`. Never assume an upstream firewall: anything listening on a public address is reachable.
 - **fail2ban**: `sshd` jail bans IPs after repeated failures (`fail2ban-client status sshd`).
-- **Containers**: the backend runs as uid 10001 (`backend/Dockerfile`). `task deploy:vps` pulls postgres and builds with `--pull`.
+- **Containers**: the backend runs as uid 10001 (`backend/Dockerfile`, Debian trixie). `task deploy:vps` pulls postgres and builds with `--pull`.
 - **nginx**: `server_tokens off` and security headers in `nginx/zugzwang.conf`. Deploys do not copy it: after a change, `diff` against `/etc/nginx/sites-available/zugzwang.conf`, copy, then `nginx -t && systemctl reload nginx`.
 
 **Cron jobs** (on the VPS, in `/etc/cron.d/`; recreate them if the VPS is reinstalled):
@@ -77,8 +80,11 @@ Monorepo with a Rust/Axum backend (`backend/`) and SvelteKit 5 frontend (`fronte
 ### Backend
 
 - **Axum 0.8** REST API with `PgPool` as shared state
-- **sqlx 0.8** with auto-migrations from `backend/migrations/` on startup
-- **Route modules** (`routes/`): `auth`, `repertoires`, `moves`, `training`, `pgn`, `stats`, `bundle`, `explorer` — each exports a `router()` merged in `routes/mod.rs`
+- **sqlx 0.8** with auto-migrations from `backend/migrations/` on startup. Keep them there: sqlx takes a Postgres advisory lock around migrations, so two pods starting together during a rolling update are safe. Do not move them to a Job.
+- **Startup and shutdown**: the database connection is retried with backoff for up to 60 s (`db.rs`), then the process exits non-zero. SIGTERM or Ctrl-C stops accepting connections, drains in-flight requests, closes the pool and exits 0 (`main.rs`).
+- **Health** (`routes/health.rs`, no session): `GET /healthz` (process up, never touches the database: liveness), `GET /readyz` (`SELECT 1` with a 1 s timeout, 503 on failure: readiness), `GET /api/health` (same as `/readyz` under `/api`, body `{"status":"ok"}`, for the external probe).
+- **Logs**: `LOG_FORMAT=json` gives one JSON object per line without ANSI (for Loki); the default stays human-readable. Never log a session token, a password or an e-mail.
+- **Route modules** (`routes/`): `health`, `auth`, `repertoires`, `moves`, `training`, `pgn`, `stats`, `bundle`, `explorer` — each exports a `router()` merged in `routes/mod.rs`
 - **Handler pattern**: all handlers return `Result<Json<T>, AppError>` where `AppError` (in `error.rs`) implements `IntoResponse` with proper HTTP status codes
 - **Authentication** (`auth.rs`): Argon2id password hashing, session tokens (32-byte random, base64, 30-day expiry) stored in DB, `AuthUser` extractor reads `session` cookie via `tower-cookies`. All routes except `/api/auth/*` and `/api/explorer/*` require `AuthUser`. Use `verify_ownership(pool, repertoire_id, user_id)` helper before accessing any repertoire.
 - **Models** (`models/`): `User`, `Repertoire`, `MoveNode`, `MoveTreeNode`, `ReviewState` — derive `sqlx::FromRow` and `Serialize`
@@ -103,6 +109,7 @@ Monorepo with a Rust/Axum backend (`backend/`) and SvelteKit 5 frontend (`fronte
 - **Data**: `data/eco.json` — ECO opening classification lookup
 - **Pages**: login (`/login`), home (`/`), builder (`/repertoire/[id]`), drill (`/train/[id]`), dashboard (`/dashboard`), explorer (`/explorer`), openings browser (`/openings`, `/openings/explorer`)
 - **Auth guard**: `+layout.svelte` checks `auth.check()` on mount, redirects to `/login` if unauthenticated (skipped for `/login` itself)
+- **Image** (`frontend/Dockerfile`, `frontend/nginx.conf`): the static build served by Alpine's nginx on port 8080 as uid 101, read-only root filesystem friendly (temp paths under `/tmp`), `GET /healthz`. Hashed `/_app/immutable/` files are cached for 30 days; `index.html` is `no-cache`; Stockfish files keep their names, so they get one hour with revalidation. Until the k3s cutover, `task deploy:vps` copies `/usr/share/nginx/html` out of it into `/var/www/zugzwang`.
 - **Stockfish**: WASM engine in `static/` (stockfish.js, stockfish.wasm, stockfish-worker.js) — worker loaded via `new Worker('/stockfish-worker.js#/stockfish.wasm')`. First load compiles WASM (~15-20s). Engine init is non-blocking with `engineReady` state flag.
 
 ### External APIs
@@ -117,6 +124,8 @@ The backend (shakmaty) is the canonical FEN source. When a move is added, the ba
 
 | Path | Methods | Purpose |
 |------|---------|---------|
+| `/healthz`, `/readyz` | GET | Liveness and readiness probes (no session) |
+| `/api/health` | GET | Readiness under `/api` for the external probe (no session) |
 | `/api/auth/register` | POST | Register (username, email, password) → set session cookie |
 | `/api/auth/login` | POST | Login (username, password) → set session cookie |
 | `/api/auth/logout` | POST | Delete session, clear cookie |

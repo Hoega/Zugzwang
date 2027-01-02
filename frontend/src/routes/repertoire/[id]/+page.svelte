@@ -42,7 +42,7 @@
 	let engineLines = $state<MultiPvLine[]>([]);
 	let engine: Engine | null = null;
 
-	let repertoireId = $derived($page.params.id);
+	let repertoireId = $derived($page.params.id ?? '');
 
 	let boardConfig = $derived.by(() => {
 		const chess = new Chess(currentFen);
@@ -63,10 +63,10 @@
 
 	let engineReady = $state(false);
 
-	onMount(async () => {
+	onMount(() => {
 		engine = new Engine();
 		engine.init().then(() => { engineReady = true; }).catch(() => {});
-		await loadData();
+		void loadData();
 
 		return () => {
 			engine?.destroy();

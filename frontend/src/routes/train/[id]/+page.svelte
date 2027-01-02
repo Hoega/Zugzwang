@@ -44,7 +44,7 @@
 	let exploreHistory = $state<string[]>([]);
 	let exploreIndex = $state(0);
 
-	let repertoireId = $derived($page.params.id);
+	let repertoireId = $derived($page.params.id ?? '');
 	let currentPosition = $derived(positions[currentIndex] ?? null);
 
 	let lineName = $derived.by(() => {
@@ -140,10 +140,17 @@
 		hintSquare = uci.slice(0, 2) as Key;
 	}
 
-	onMount(async () => {
+	onMount(() => {
 		engine = new Engine();
 		engine.init().then(() => { engineReady = true; }).catch(() => {});
+		void startDrill();
 
+		return () => {
+			engine?.destroy();
+		};
+	});
+
+	async function startDrill() {
 		try {
 			const rep = await api.getRepertoire(repertoireId);
 			repertoireColor = rep.color as 'white' | 'black';
@@ -166,11 +173,7 @@
 		} catch (e) {
 			console.error('Failed to start drill:', e);
 		}
-
-		return () => {
-			engine?.destroy();
-		};
-	});
+	}
 
 	$effect(() => {
 		const isExploring = exploring;
