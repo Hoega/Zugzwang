@@ -8,6 +8,8 @@ vars:
   # Image names for local builds; CI pushes ghcr.io/hoega/zugzwang-{backend,frontend}.
   BACKEND_IMAGE: zugzwang-backend
   FRONTEND_IMAGE: zugzwang-frontend
+  HELM: docker run --rm -i -u $(id -u):$(id -g) -e HOME=/tmp -v "$PWD:/w" -w /w alpine/helm:4.3.3
+  CHART_DIR: deploy/charts/zugzwang
   # SBOM and vulnerability scan (local and CI, K06-01/K06-02): the same pinned images
   # as carnetdecuisine (PLATFORM.md §3.1).
   SYFT: docker run --rm -v /var/run/docker.sock:/var/run/docker.sock anchore/syft:v1.58.0@sha256:1be4f32a53fdf0e20751603b88a26853044648089a017cc5cad7f5778a9fda03
@@ -43,6 +45,60 @@ tasks:
     desc: Run backend tests
     dir: backend
     cmd: cargo test
+
+  backend:check:
+    desc: "CI checks (K06-02): Rust version in step with the Dockerfile, cargo fmt --check, clippy -D warnings, cargo test (DB tests run when TEST_DATABASE_URL is set)"
+    dir: backend
+    cmds:
+      - task: backend:check-toolchain
+      - cargo fmt --check
+      - cargo clippy --all-targets --locked -- -D warnings
+      - cargo test --locked
+
+  backend:check-toolchain:
+    desc: Fail if rust-toolchain.toml and the Dockerfile's rust:<x.y>-trixie builder differ
+    dir: backend
+    silent: true
+    cmd: |
+      toolchain=$(sed -n 's/^channel = "\([0-9]*\.[0-9]*\)\..*"/\1/p' rust-toolchain.toml)
+      builder=$(sed -n 's/^FROM rust:\([0-9]*\.[0-9]*\)-trixie.*/\1/p' Dockerfile)
+      if [ -z "$toolchain" ] || [ "$toolchain" != "$builder" ]; then
+        echo "rust-toolchain.toml ($toolchain) and backend/Dockerfile (rust:$builder-trixie) must match" >&2
+        exit 1
+      fi
+      echo "Rust $toolchain in rust-toolchain.toml and backend/Dockerfile"
+
+  frontend:check:
+    desc: "CI checks (K06-02): npm ci, svelte-check, production build"
+    dir: frontend
+    deps: [frontend:check-node]
+    cmds:
+      - npm ci
+      - npm run check
+      - npm run build
+
+  audit:
+    desc: "Dependency advisories, report only in CI (K06-02): cargo audit (RustSec) and npm audit of runtime deps"
+    # Both run even if the first fails; the task fails if either does.
+    cmd: |
+      rc=0
+      (cd backend && cargo audit) || rc=1
+      (cd frontend && npm audit --omit=dev) || rc=1
+      exit $rc
+
+  chart:package:
+    desc: "Package the chart locally like CI (K06-02) into .task/charts; the chart itself comes with K06-03"
+    preconditions:
+      - sh: test -f {{.CHART_DIR}}/Chart.yaml
+        msg: "No chart at {{.CHART_DIR}} yet (K06-03 adds it)"
+    vars:
+      VERSION:
+        sh: scripts/chart-version.sh
+      GIT_SHA:
+        sh: git rev-parse HEAD
+    cmds:
+      - mkdir -p .task/charts
+      - '{{.HELM}} package {{.CHART_DIR}} --version {{.VERSION}} --app-version {{.GIT_SHA}} -d .task/charts'
 
   frontend:check-node:
     desc: Ensure Node >= {{.NODE_MAJOR}}

@@ -1,0 +1,329 @@
+# CI and delivery (docs/us/k06/K06-02-ci-ghcr.md), modelled on carnetdecuisine's
+# .github/workflows/ci.yml (PLATFORM.md §3, K02): same structure, same action SHAs.
+# Pull requests (branches and forks): checks and audit only, no secret, no publish.
+# main (push, weekly schedule, manual run): checks, then build both images once, SBOM
+# and scan gate, push, sign, attest, then the chart pinning both digests, last.
+# Checks run through the Taskfile, so CI and the laptop run the same thing.
+# Public repository: never pull_request_target.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    # Weekly rebuild of main with fresh APT_REFRESH and APK_REFRESH: Debian and Alpine
+    # security fixes reach production without a code change (replaces
+    # scripts/refresh-images.sh and its cron in K06-10). After carnetdecuisine's
+    # 05:00 run, so the two do not compete.
+    - cron: "15 5 * * 0"
+      timezone: Europe/Paris
+  workflow_dispatch:
+    inputs:
+      scan_only_image:
+        description: >-
+          Gate test: scan this image (e.g. debian:bookworm-20230612-slim) with the
+          publish gate instead of building ours. Nothing is pushed, signed or packaged.
+          Empty: normal publish.
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+# One run per ref at a time; a newer run cancels the older one.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BACKEND_IMAGE: ghcr.io/hoega/zugzwang-backend
+  FRONTEND_IMAGE: ghcr.io/hoega/zugzwang-frontend
+  # Build caches: their own packages, so the image packages only hold <sha> tags.
+  BACKEND_CACHE_REF: ghcr.io/hoega/zugzwang-backend-cache:buildx
+  FRONTEND_CACHE_REF: ghcr.io/hoega/zugzwang-frontend-cache:buildx
+  CHART_REPO: oci://ghcr.io/hoega/charts
+  CHART_DIR: deploy/charts/zugzwang
+  TASK_VERSION: 3.55.0
+  NODE_VERSION: 26.15.1
+  OIDC_ISSUER: https://token.actions.githubusercontent.com
+  # Same pinned yq as carnetdecuisine's Taskfile.
+  YQ_IMAGE: mikefarah/yq:4.55.1
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    # A throwaway Postgres so the database tests (K06-01 readiness, K06-11 session
+    # round trip) run too. Test-only credentials, reachable from this job only.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: zugzwang_test
+          POSTGRES_USER: zugzwang
+          POSTGRES_PASSWORD: ci-test-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U zugzwang"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgres://zugzwang:ci-test-only@localhost:5432/zugzwang_test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2.2.0
+        with:
+          version: ${{ env.TASK_VERSION }}
+      # rustup on the runner installs the toolchain pinned in backend/rust-toolchain.toml
+      # (with rustfmt and clippy) on the first cargo call.
+      - name: task backend:check (toolchain pin, fmt, clippy, test)
+        run: task backend:check
+      - name: task frontend:check (npm ci, svelte-check, build)
+        run: task frontend:check
+      # The chart arrives with K06-03; until then there is nothing to check.
+      - name: task k8s:check
+        if: hashFiles('deploy/charts/zugzwang/Chart.yaml') != ''
+        run: task k8s:check
+
+  # Report only for now (like carnet's govulncheck): a failure shows on the run but
+  # blocks nothing. Make it blocking once the backlog is clean.
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2.2.0
+        with:
+          version: ${{ env.TASK_VERSION }}
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked --version 0.23.0
+      - name: task audit (cargo audit, npm audit --omit=dev)
+        run: task audit
+
+  publish:
+    needs: checks
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write # push the images, their signatures and SBOM attestations, the chart
+      id-token: write # cosign keyless (GitHub OIDC → Fulcio)
+    env:
+      SCAN_ONLY: ${{ inputs.scan_only_image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2.2.0
+        with:
+          version: ${{ env.TASK_VERSION }}
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build arguments
+        id: args
+        run: echo "refresh=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+      # Both images are built once and loaded into the runner's Docker: scanned before
+      # anything is pushed. BuildKit's provenance and SBOM are off (the docker exporter
+      # cannot carry them; the syft SBOM is the one attested).
+      - name: Build backend image
+        if: env.SCAN_ONLY == ''
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: backend
+          pull: true
+          load: true
+          push: false
+          provenance: false
+          sbom: false
+          tags: ${{ env.BACKEND_IMAGE }}:${{ github.sha }}
+          build-args: |
+            GIT_SHA=${{ github.sha }}
+            APT_REFRESH=${{ steps.args.outputs.refresh }}
+          cache-from: type=registry,ref=${{ env.BACKEND_CACHE_REF }}
+          cache-to: type=registry,ref=${{ env.BACKEND_CACHE_REF }},mode=max
+      - name: Build frontend image
+        if: env.SCAN_ONLY == ''
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: frontend
+          pull: true
+          load: true
+          push: false
+          provenance: false
+          sbom: false
+          tags: ${{ env.FRONTEND_IMAGE }}:${{ github.sha }}
+          build-args: |
+            GIT_SHA=${{ github.sha }}
+            APK_REFRESH=${{ steps.args.outputs.refresh }}
+          cache-from: type=registry,ref=${{ env.FRONTEND_CACHE_REF }}
+          cache-to: type=registry,ref=${{ env.FRONTEND_CACHE_REF }},mode=max
+
+      - name: SBOM and vulnerability gate (fixable High or Critical fails)
+        run: |
+          if [ -n "$SCAN_ONLY" ]; then
+            [[ "$SCAN_ONLY" =~ ^[a-z0-9][a-z0-9./:@_-]*$ ]] || { echo "invalid image reference"; exit 1; }
+            docker pull -q "$SCAN_ONLY"
+            task image:scan IMAGE="$SCAN_ONLY" SBOM=sbom/scan-only.cdx.json
+          else
+            task image:scan IMAGE="$BACKEND_IMAGE:$GITHUB_SHA" SBOM=sbom/backend.cdx.json
+            task image:scan IMAGE="$FRONTEND_IMAGE:$GITHUB_SHA" SBOM=sbom/frontend.cdx.json
+          fi
+      - name: Upload SBOMs
+        if: ${{ !cancelled() && hashFiles('sbom/*.cdx.json') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom-cyclonedx
+          path: sbom/*.cdx.json
+
+      - name: Push images
+        id: push
+        if: env.SCAN_ONLY == ''
+        run: |
+          for name in backend frontend; do
+            var=${name^^}_IMAGE
+            image=${!var}
+            docker push -q "$image:$GITHUB_SHA"
+            # The digest as the registry serves it: everything below signs and pins that.
+            digest=$(docker buildx imagetools inspect "$image:$GITHUB_SHA" --format '{{json .Manifest.Digest}}' | tr -d '"')
+            [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo "bad digest for $name: $digest"; exit 1; }
+            echo "${name}_digest=$digest" >> "$GITHUB_OUTPUT"
+            echo "${name}_ref=$image@$digest" >> "$GITHUB_OUTPUT"
+            echo "pushed $image@$digest"
+          done
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        if: env.SCAN_ONLY == ''
+        with:
+          cosign-release: v3.1.7
+      - name: Sign and attest the SBOMs (cosign keyless), then verify
+        if: env.SCAN_ONLY == ''
+        env:
+          BACKEND_REF: ${{ steps.push.outputs.backend_ref }}
+          FRONTEND_REF: ${{ steps.push.outputs.frontend_ref }}
+          IDENTITY: ${{ github.server_url }}/${{ github.workflow_ref }}
+          # Identities are per repository: carnetdecuisine's must not verify ours.
+          OTHER_IDENTITY: https://github.com/Hoega/carnetdecuisine/.github/workflows/ci.yml@refs/heads/main
+        run: |
+          for name in backend frontend; do
+            var=${name^^}_REF
+            ref=${!var}
+            cosign sign --yes "$ref"
+            cosign attest --yes --type cyclonedx --predicate "sbom/$name.cdx.json" "$ref"
+            cosign verify "$ref" --certificate-identity "$IDENTITY" \
+              --certificate-oidc-issuer "$OIDC_ISSUER" > /dev/null
+            cosign verify-attestation "$ref" --type cyclonedx --certificate-identity "$IDENTITY" \
+              --certificate-oidc-issuer "$OIDC_ISSUER" > /dev/null
+            if cosign verify "$ref" --certificate-identity "$OTHER_IDENTITY" \
+              --certificate-oidc-issuer "$OIDC_ISSUER" > /dev/null 2>&1; then
+              echo "$ref verifies with carnetdecuisine's identity"; exit 1
+            fi
+            echo "signed and verified $ref ($IDENTITY)"
+          done
+
+      # ---- Chart, last: a cancelled publish never leaves a chart pointing at a missing
+      # image. Skipped until K06-03 adds deploy/charts/zugzwang.
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        if: env.SCAN_ONLY == '' && hashFiles('deploy/charts/zugzwang/Chart.yaml') != ''
+        with:
+          version: v4.3.3
+      - name: Package and push the chart
+        id: chart
+        if: env.SCAN_ONLY == '' && hashFiles('deploy/charts/zugzwang/Chart.yaml') != ''
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BACKEND_DIGEST: ${{ steps.push.outputs.backend_digest }}
+          FRONTEND_DIGEST: ${{ steps.push.outputs.frontend_digest }}
+        run: |
+          # Pin both digests in the packaged chart only (this checkout is thrown away;
+          # git keeps digest: "").
+          yq() { docker run --rm -i -u "$(id -u):$(id -g)" -v "$PWD:/w" -w /w "$YQ_IMAGE" "$@"; }
+          values=$CHART_DIR/values.yaml
+          yq -i '.backend.image.digest = strenv(BACKEND_DIGEST) | .frontend.image.digest = strenv(FRONTEND_DIGEST)' "$values"
+          [ "$(yq '.backend.image.digest' "$values")" = "$BACKEND_DIGEST" ] || { echo "backend.image.digest not set"; exit 1; }
+          [ "$(yq '.frontend.image.digest' "$values")" = "$FRONTEND_DIGEST" ] || { echo "frontend.image.digest not set"; exit 1; }
+          version=$(scripts/chart-version.sh)
+          helm package "$CHART_DIR" --version "$version" --app-version "$GITHUB_SHA" -d .task/charts
+          echo "$GITHUB_TOKEN" | helm registry login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          helm push ".task/charts/zugzwang-$version.tgz" "$CHART_REPO"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      # Flux follows the highest version: it must be this build, pinning both digests.
+      - name: Check the highest chart version is this build
+        if: steps.chart.outcome == 'success'
+        env:
+          VERSION: ${{ steps.chart.outputs.version }}
+          BACKEND_DIGEST: ${{ steps.push.outputs.backend_digest }}
+          FRONTEND_DIGEST: ${{ steps.push.outputs.frontend_digest }}
+        run: |
+          values=$(helm show values --version "$VERSION" "$CHART_REPO/zugzwang")
+          for d in "$BACKEND_DIGEST" "$FRONTEND_DIGEST"; do
+            echo "$values" | grep -Eq "^ +digest: \"?$d\"?$" || { echo "chart $VERSION does not pin $d"; exit 1; }
+          done
+          chart=$(helm show chart --devel "$CHART_REPO/zugzwang")
+          echo "$chart"
+          # helm may quote either value (a SHA can look like a number to YAML).
+          echo "$chart" | grep -Eqx "version: \"?$VERSION\"?" || { echo "highest chart is not $VERSION"; exit 1; }
+          echo "$chart" | grep -Eqx "appVersion: \"?$GITHUB_SHA\"?" || { echo "highest chart appVersion is not $GITHUB_SHA"; exit 1; }
+      - name: Summary
+        if: env.SCAN_ONLY == ''
+        env:
+          BACKEND_REF: ${{ steps.push.outputs.backend_ref }}
+          FRONTEND_REF: ${{ steps.push.outputs.frontend_ref }}
+          VERSION: ${{ steps.chart.outputs.version }}
+        run: |
+          {
+            echo "### Published"
+            echo "- backend: \`$BACKEND_REF\` (signed, CycloneDX SBOM attestation)"
+            echo "- frontend: \`$FRONTEND_REF\` (signed, CycloneDX SBOM attestation)"
+            if [ -n "$VERSION" ]; then
+              echo "- chart: \`$CHART_REPO/zugzwang:$VERSION\`, appVersion \`$GITHUB_SHA\`, pins both digests"
+            else
+              echo "- chart: none yet (K06-03 adds $CHART_DIR)"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # D18: the third-party Postgres image pinned in the chart is scanned weekly, report
+  # only: it never blocks a release, it tells the operator when a bump is due.
+  scan-thirdparty:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2.2.0
+        if: hashFiles('deploy/charts/zugzwang/values.yaml') != ''
+        with:
+          version: ${{ env.TASK_VERSION }}
+      - name: Scan the pinned Postgres image (report only)
+        if: hashFiles('deploy/charts/zugzwang/values.yaml') != ''
+        run: |
+          yq() { docker run --rm -i -u "$(id -u):$(id -g)" -v "$PWD:/w" -w /w "$YQ_IMAGE" "$@"; }
+          values=$CHART_DIR/values.yaml
+          repo=$(yq '.postgres.image.repository' "$values")
+          digest=$(yq '.postgres.image.digest' "$values")
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo "postgres.image.digest not pinned in $values"; exit 1; }
+          docker pull -q "$repo@$digest"
+          task image:scan IMAGE="$repo@$digest" SBOM=sbom/postgres.cdx.json

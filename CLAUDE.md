@@ -23,13 +23,29 @@ task deploy:quick       # Git add all, commit, and deploy (optional message: tas
 task image:backend      # Build the backend image like CI (APT_REFRESH, GIT_SHA label)
 task image:frontend     # Build the frontend image like CI (APK_REFRESH, GIT_SHA label)
 task image:scan IMAGE=zugzwang-backend:local   # SBOM (syft) + grype gate: fails on fixable High/Critical
+task backend:check      # CI checks: toolchain pin, cargo fmt --check, clippy -D warnings, cargo test
+task frontend:check     # CI checks: npm ci, npm run check, npm run build
+task audit              # cargo audit + npm audit --omit=dev (report only in CI)
+task chart:package      # Package the chart like CI (once K06-03 adds deploy/charts/zugzwang)
 ```
+
+Database tests (readiness, session round trip) run only when `TEST_DATABASE_URL` is set, e.g. `TEST_DATABASE_URL=postgres://zugzwang:zugzwang@localhost:5432/zugzwang task backend:check` with `task db` running. CI sets it with a throwaway Postgres service.
 
 Run a single backend test: `cd backend && cargo test test_name`
 
 Type-check frontend: `cd frontend && npm run check`
 
 Frontend requires Node >= 26, the current Active LTS (`nvm use 26`; `NODE_MAJOR` in the Taskfile, `engines` in `package.json`). The Rust toolchain is pinned in `backend/rust-toolchain.toml` (same version as the `rust:<version>-trixie` builder in `backend/Dockerfile`). Backend runs on `:3000`, frontend on `:5173` with vite proxy forwarding `/api` to the backend.
+
+## CI
+
+`.github/workflows/ci.yml` (story K06-02), modelled on carnetdecuisine's workflow, with the same action SHAs (bump them together):
+
+- **Pull requests** (branches and forks): `checks` (`task backend:check`, `task frontend:check`, `task k8s:check` once the chart exists) and `audit` (report only). No secret, no publish. Never `pull_request_target`: the repository is public.
+- **`main`** (push, weekly Sunday 05:15 Europe/Paris, manual run): `publish` after `checks`. Builds `ghcr.io/hoega/zugzwang-backend` and `-frontend` once (tag = full SHA, no `latest`; `APT_REFRESH`/`APK_REFRESH` = UTC date, so the weekly run pulls OS fixes), gates both with `task image:scan` before anything is pushed, pushes, signs and attests the CycloneDX SBOM with cosign keyless, verifies with this workflow's identity, then packages the chart (`scripts/chart-version.sh`, digests pinned in the packaged `values.yaml` only) and pushes it to `oci://ghcr.io/hoega/charts`. Only `publish` has `packages: write` and `id-token: write`.
+- **Gate test**: run the workflow manually with `scan_only_image` (e.g. `debian:bookworm-20230612-slim`): it must fail and name the packages.
+- **`scan-thirdparty`** (weekly and manual, report only): scans the Postgres image pinned in the chart (D18).
+- CI deploys nothing: Flux will (K06-05). `task deploy:vps` keeps working on compose until K06-10.
 
 ## Deployment / Production
 

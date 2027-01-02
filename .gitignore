@@ -28,3 +28,6 @@ postgres-data/
 
 # SBOMs from task image:scan
 sbom/
+
+# Task state and local chart packages
+.task/
