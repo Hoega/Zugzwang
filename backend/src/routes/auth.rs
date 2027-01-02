@@ -1,4 +1,8 @@
-use axum::{extract::State, routing::{get, post}, Json, Router};
+use axum::{
+    extract::State,
+    routing::{get, post},
+    Json, Router,
+};
 use sqlx::PgPool;
 use tower_cookies::{Cookie, Cookies};
 use uuid::Uuid;
@@ -83,11 +87,10 @@ async fn register(
     }
 
     // Check username uniqueness
-    let exists: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE username = $1)")
-            .bind(&username)
-            .fetch_one(&pool)
-            .await?;
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE username = $1)")
+        .bind(&username)
+        .fetch_one(&pool)
+        .await?;
     if exists {
         return Err(AppError::Validation("Username already taken".into()));
     }
@@ -200,10 +203,7 @@ async fn change_password(
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
-async fn me(
-    State(pool): State<PgPool>,
-    auth: AuthUser,
-) -> Result<Json<AuthResponse>, AppError> {
+async fn me(State(pool): State<PgPool>, auth: AuthUser) -> Result<Json<AuthResponse>, AppError> {
     let user = sqlx::query_as::<_, User>("SELECT * FROM users WHERE id = $1")
         .bind(auth.user_id)
         .fetch_one(&pool)

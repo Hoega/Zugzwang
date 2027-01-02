@@ -9,8 +9,7 @@ pub struct Sm2Result {
 pub fn calculate(state: &ReviewState, quality: i32) -> Sm2Result {
     let q = quality.clamp(0, 5) as f64;
 
-    let new_ef = (state.easiness_factor + (0.1 - (5.0 - q) * (0.08 + (5.0 - q) * 0.02)))
-        .max(1.3);
+    let new_ef = (state.easiness_factor + (0.1 - (5.0 - q) * (0.08 + (5.0 - q) * 0.02))).max(1.3);
 
     if quality >= 3 {
         let new_n = state.repetition_count + 1;

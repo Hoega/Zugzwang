@@ -49,17 +49,19 @@ async fn next_batch(
     verify_ownership(&pool, repertoire_id, auth.user_id).await?;
 
     // Get repertoire color
-    let rep_color: String = sqlx::query_scalar(
-        "SELECT color FROM repertoires WHERE id = $1",
-    )
-    .bind(repertoire_id)
-    .fetch_optional(&pool)
-    .await?
-    .ok_or_else(|| AppError::NotFound("Repertoire not found".into()))?;
+    let rep_color: String = sqlx::query_scalar("SELECT color FROM repertoires WHERE id = $1")
+        .bind(repertoire_id)
+        .fetch_optional(&pool)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Repertoire not found".into()))?;
 
     let is_white = rep_color == "white";
     let drill_all = query.mode.as_deref() == Some("all");
-    let due_filter = if drill_all { "" } else { "AND rs.next_review <= NOW()" };
+    let due_filter = if drill_all {
+        ""
+    } else {
+        "AND rs.next_review <= NOW()"
+    };
 
     // If variant filter requested, get descendant move IDs
     let variant_ids: Option<Vec<Uuid>> = if let Some(ref variant_name) = query.variant {
@@ -83,9 +85,8 @@ async fn next_batch(
 
     // Get due moves
     let due_moves = if let Some(ref ids) = variant_ids {
-        sqlx::query_as::<_, MoveNode>(
-            &format!(
-                r#"SELECT m.* FROM moves m
+        sqlx::query_as::<_, MoveNode>(&format!(
+            r#"SELECT m.* FROM moves m
                    INNER JOIN review_state rs ON rs.move_id = m.id
                    WHERE m.repertoire_id = $1
                      AND m.is_white_move = $2
@@ -93,25 +94,22 @@ async fn next_batch(
                      AND m.id = ANY($3)
                    ORDER BY rs.next_review ASC
                    LIMIT 20"#
-            ),
-        )
+        ))
         .bind(repertoire_id)
         .bind(is_white)
         .bind(ids)
         .fetch_all(&pool)
         .await?
     } else {
-        sqlx::query_as::<_, MoveNode>(
-            &format!(
-                r#"SELECT m.* FROM moves m
+        sqlx::query_as::<_, MoveNode>(&format!(
+            r#"SELECT m.* FROM moves m
                    INNER JOIN review_state rs ON rs.move_id = m.id
                    WHERE m.repertoire_id = $1
                      AND m.is_white_move = $2
                      {due_filter}
                    ORDER BY rs.next_review ASC
                    LIMIT 20"#
-            ),
-        )
+        ))
         .bind(repertoire_id)
         .bind(is_white)
         .fetch_all(&pool)
@@ -119,16 +117,14 @@ async fn next_batch(
     };
 
     let total_due: i64 = if let Some(ref ids) = variant_ids {
-        sqlx::query_scalar(
-            &format!(
-                r#"SELECT COUNT(*) FROM moves m
+        sqlx::query_scalar(&format!(
+            r#"SELECT COUNT(*) FROM moves m
                    INNER JOIN review_state rs ON rs.move_id = m.id
                    WHERE m.repertoire_id = $1
                      AND m.is_white_move = $2
                      {due_filter}
                      AND m.id = ANY($3)"#
-            ),
-        )
+        ))
         .bind(repertoire_id)
         .bind(is_white)
         .bind(ids)
@@ -136,15 +132,13 @@ async fn next_batch(
         .await
         .unwrap_or(0)
     } else {
-        sqlx::query_scalar(
-            &format!(
-                r#"SELECT COUNT(*) FROM moves m
+        sqlx::query_scalar(&format!(
+            r#"SELECT COUNT(*) FROM moves m
                    INNER JOIN review_state rs ON rs.move_id = m.id
                    WHERE m.repertoire_id = $1
                      AND m.is_white_move = $2
                      {due_filter}"#
-            ),
-        )
+        ))
         .bind(repertoire_id)
         .bind(is_white)
         .fetch_one(&pool)
@@ -155,12 +149,11 @@ async fn next_batch(
     let mut positions = Vec::new();
     for move_node in due_moves {
         let line = tree::get_line_to_root(&pool, move_node.id).await?;
-        let review_state = sqlx::query_as::<_, ReviewState>(
-            "SELECT * FROM review_state WHERE move_id = $1",
-        )
-        .bind(move_node.id)
-        .fetch_one(&pool)
-        .await?;
+        let review_state =
+            sqlx::query_as::<_, ReviewState>("SELECT * FROM review_state WHERE move_id = $1")
+                .bind(move_node.id)
+                .fetch_one(&pool)
+                .await?;
 
         positions.push(DrillPosition {
             move_node,
@@ -200,13 +193,11 @@ async fn submit_review(
     .await?
     .ok_or_else(|| AppError::NotFound("Move not found".into()))?;
 
-    let state = sqlx::query_as::<_, ReviewState>(
-        "SELECT * FROM review_state WHERE move_id = $1",
-    )
-    .bind(input.move_id)
-    .fetch_optional(&pool)
-    .await?
-    .ok_or_else(|| AppError::NotFound("Review state not found".into()))?;
+    let state = sqlx::query_as::<_, ReviewState>("SELECT * FROM review_state WHERE move_id = $1")
+        .bind(input.move_id)
+        .fetch_optional(&pool)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Review state not found".into()))?;
 
     let quality = sm2::grade_from_response(input.was_correct, input.response_time_ms);
     let result = sm2::calculate(&state, quality);

@@ -31,8 +31,8 @@ pub fn validate_move(fen: &str, uci_move: &str) -> Result<ValidationResult, AppE
 
     let san_plus = SanPlus::from_move_and_play_unchecked(&mut pos, m);
 
-    let resulting_fen = shakmaty::fen::Fen::from_position(&pos, shakmaty::EnPassantMode::Legal)
-        .to_string();
+    let resulting_fen =
+        shakmaty::fen::Fen::from_position(&pos, shakmaty::EnPassantMode::Legal).to_string();
 
     Ok(ValidationResult {
         resulting_fen,
@@ -56,7 +56,9 @@ mod tests {
         assert_eq!(result.san_move, "e4");
         assert!(result.is_white_move);
         assert_eq!(result.move_number, 1);
-        assert!(result.resulting_fen.contains("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR"));
+        assert!(result
+            .resulting_fen
+            .contains("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR"));
     }
 
     #[test]
@@ -80,22 +82,14 @@ mod tests {
 
     #[test]
     fn test_validate_promotion() {
-        let result = validate_move(
-            "8/P7/8/8/8/8/8/4K2k w - - 0 1",
-            "a7a8q",
-        )
-        .unwrap();
+        let result = validate_move("8/P7/8/8/8/8/8/4K2k w - - 0 1", "a7a8q").unwrap();
         assert!(result.san_move.starts_with("a8=Q"));
     }
 
     #[test]
     fn test_validate_check_suffix() {
         // Rf8+ (rook delivers check to king on e8)
-        let result = validate_move(
-            "4k3/8/8/8/8/8/8/4KR2 w - - 0 1",
-            "f1f8",
-        )
-        .unwrap();
+        let result = validate_move("4k3/8/8/8/8/8/8/4KR2 w - - 0 1", "f1f8").unwrap();
         assert_eq!(result.san_move, "Rf8+");
     }
 

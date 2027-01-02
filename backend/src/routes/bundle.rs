@@ -42,11 +42,8 @@ async fn export_bundle(
         .await?;
 
         // Build UUID -> array index map
-        let id_to_index: HashMap<Uuid, usize> = moves
-            .iter()
-            .enumerate()
-            .map(|(i, m)| (m.id, i))
-            .collect();
+        let id_to_index: HashMap<Uuid, usize> =
+            moves.iter().enumerate().map(|(i, m)| (m.id, i)).collect();
 
         let bundle_moves: Vec<BundleMove> = moves
             .iter()
@@ -101,8 +98,8 @@ fn toposort_moves(moves: &[BundleMove], rep_name: &str) -> Result<Vec<usize>, Ap
 
     // BFS from roots
     let mut queue: VecDeque<usize> = VecDeque::new();
-    for i in 0..n {
-        if in_degree[i] == 0 {
+    for (i, &deg) in in_degree.iter().enumerate() {
+        if deg == 0 {
             queue.push_back(i);
         }
     }

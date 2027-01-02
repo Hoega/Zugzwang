@@ -14,26 +14,17 @@ use crate::services::validation;
 
 pub fn router() -> Router<PgPool> {
     Router::new()
-        .route(
-            "/api/repertoires/{id}/moves",
-            get(get_tree).post(add_move),
-        )
+        .route("/api/repertoires/{id}/moves", get(get_tree).post(add_move))
         .route(
             "/api/repertoires/{rep_id}/moves/{move_id}",
             axum::routing::put(update_move).delete(delete_move),
         )
-        .route(
-            "/api/repertoires/{id}/variants",
-            get(get_variants),
-        )
+        .route("/api/repertoires/{id}/variants", get(get_variants))
         .route(
             "/api/repertoires/{id}/transpositions",
             get(get_transpositions),
         )
-        .route(
-            "/api/repertoires/{id}/gaps",
-            get(get_gaps),
-        )
+        .route("/api/repertoires/{id}/gaps", get(get_gaps))
 }
 
 async fn get_tree(
@@ -102,12 +93,10 @@ async fn add_move(
     .await?;
 
     // Get repertoire color to determine if this move should be drilled
-    let rep_color: String = sqlx::query_scalar(
-        "SELECT color FROM repertoires WHERE id = $1",
-    )
-    .bind(repertoire_id)
-    .fetch_one(&pool)
-    .await?;
+    let rep_color: String = sqlx::query_scalar("SELECT color FROM repertoires WHERE id = $1")
+        .bind(repertoire_id)
+        .fetch_one(&pool)
+        .await?;
 
     let is_user_move = (rep_color == "white" && result.is_white_move)
         || (rep_color == "black" && !result.is_white_move);
@@ -137,9 +126,11 @@ async fn update_move(
 
     // For variant_name: None means "don't change", Some("") means "clear it",
     // Some(name) means "set it"
-    let variant_name = input.variant_name.as_deref().map(|v| {
-        if v.is_empty() { None } else { Some(v) }
-    });
+    let variant_name =
+        input
+            .variant_name
+            .as_deref()
+            .map(|v| if v.is_empty() { None } else { Some(v) });
 
     let node = sqlx::query_as::<_, MoveNode>(
         r#"UPDATE moves SET
@@ -155,7 +146,7 @@ async fn update_move(
     .bind(&input.comment)
     .bind(&input.nag)
     .bind(input.variant_name.is_some()) // $4: whether to update variant_name
-    .bind(variant_name.flatten())       // $5: new value (NULL to clear)
+    .bind(variant_name.flatten()) // $5: new value (NULL to clear)
     .fetch_optional(&pool)
     .await?
     .ok_or_else(|| AppError::NotFound("Move not found".into()))?;
@@ -232,13 +223,11 @@ async fn get_gaps(
 ) -> Result<Json<Vec<Uuid>>, AppError> {
     verify_ownership(&pool, id, auth.user_id).await?;
 
-    let rep_color: String = sqlx::query_scalar(
-        "SELECT color FROM repertoires WHERE id = $1",
-    )
-    .bind(id)
-    .fetch_optional(&pool)
-    .await?
-    .ok_or_else(|| AppError::NotFound("Repertoire not found".into()))?;
+    let rep_color: String = sqlx::query_scalar("SELECT color FROM repertoires WHERE id = $1")
+        .bind(id)
+        .fetch_optional(&pool)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Repertoire not found".into()))?;
 
     // Opponent moves are: black moves in a white repertoire, white moves in a black repertoire
     let opponent_is_white = rep_color == "black";

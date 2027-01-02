@@ -1,11 +1,11 @@
 pub mod auth;
-pub mod repertoires;
-pub mod moves;
-pub mod training;
-pub mod pgn;
-pub mod stats;
 pub mod bundle;
 pub mod explorer;
+pub mod moves;
+pub mod pgn;
+pub mod repertoires;
+pub mod stats;
+pub mod training;
 
 use axum::Router;
 use sqlx::PgPool;

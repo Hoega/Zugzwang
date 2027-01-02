@@ -62,7 +62,9 @@ async fn create(
     Json(input): Json<CreateRepertoire>,
 ) -> Result<Json<Repertoire>, AppError> {
     if input.color != "white" && input.color != "black" {
-        return Err(AppError::Validation("color must be 'white' or 'black'".into()));
+        return Err(AppError::Validation(
+            "color must be 'white' or 'black'".into(),
+        ));
     }
     let rep = sqlx::query_as::<_, Repertoire>(
         r#"INSERT INTO repertoires (id, name, color, user_id, created_at, updated_at)
@@ -83,14 +85,13 @@ async fn get_one(
     auth: AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Repertoire>, AppError> {
-    let rep = sqlx::query_as::<_, Repertoire>(
-        "SELECT * FROM repertoires WHERE id = $1 AND user_id = $2",
-    )
-    .bind(id)
-    .bind(auth.user_id)
-    .fetch_optional(&pool)
-    .await?
-    .ok_or_else(|| AppError::NotFound("Repertoire not found".into()))?;
+    let rep =
+        sqlx::query_as::<_, Repertoire>("SELECT * FROM repertoires WHERE id = $1 AND user_id = $2")
+            .bind(id)
+            .bind(auth.user_id)
+            .fetch_optional(&pool)
+            .await?
+            .ok_or_else(|| AppError::NotFound("Repertoire not found".into()))?;
     Ok(Json(rep))
 }
 

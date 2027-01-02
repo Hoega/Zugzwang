@@ -57,7 +57,7 @@ impl Visitor for PgnImporter {
             Err(_) => return,
         };
 
-        let uci = shakmaty::uci::UciMove::from_standard(m.clone()).to_string();
+        let uci = shakmaty::uci::UciMove::from_standard(m).to_string();
         let is_white_move = self.current_pos.turn().is_white();
         let fen_before = self.current_fen.clone();
 
@@ -67,8 +67,7 @@ impl Visitor for PgnImporter {
         };
 
         let resulting_fen =
-            shakmaty::fen::Fen::from_position(&new_pos, shakmaty::EnPassantMode::Legal)
-                .to_string();
+            shakmaty::fen::Fen::from_position(&new_pos, shakmaty::EnPassantMode::Legal).to_string();
 
         let placeholder_id = Uuid::new_v4();
 
@@ -104,7 +103,9 @@ impl Visitor for PgnImporter {
 
     fn comment(&mut self, comment: RawComment<'_>) {
         if let Some(last_move) = self.moves.last_mut() {
-            let text = String::from_utf8_lossy(comment.as_bytes()).trim().to_string();
+            let text = String::from_utf8_lossy(comment.as_bytes())
+                .trim()
+                .to_string();
             if !text.is_empty() {
                 last_move.comment = Some(text);
             }

@@ -48,12 +48,11 @@ pub async fn create_session(pool: &PgPool, user_id: Uuid) -> Result<String, AppE
 }
 
 pub async fn validate_session(pool: &PgPool, token: &str) -> Result<Option<Uuid>, AppError> {
-    let result: Option<(Uuid,)> = sqlx::query_as(
-        "SELECT user_id FROM sessions WHERE token = $1 AND expires_at > NOW()",
-    )
-    .bind(token)
-    .fetch_optional(pool)
-    .await?;
+    let result: Option<(Uuid,)> =
+        sqlx::query_as("SELECT user_id FROM sessions WHERE token = $1 AND expires_at > NOW()")
+            .bind(token)
+            .fetch_optional(pool)
+            .await?;
 
     Ok(result.map(|(uid,)| uid))
 }
@@ -73,27 +72,25 @@ pub struct AuthUser {
 impl FromRequestParts<PgPool> for AuthUser {
     type Rejection = AppError;
 
-    fn from_request_parts(
+    async fn from_request_parts(
         parts: &mut Parts,
         state: &PgPool,
-    ) -> impl std::future::Future<Output = Result<Self, Self::Rejection>> + Send {
-        async move {
-            let cookies = Cookies::from_request_parts(parts, state)
-                .await
-                .map_err(|_| AppError::Unauthorized)?;
+    ) -> Result<Self, Self::Rejection> {
+        let cookies = Cookies::from_request_parts(parts, state)
+            .await
+            .map_err(|_| AppError::Unauthorized)?;
 
-            let token = cookies
-                .get("session")
-                .ok_or(AppError::Unauthorized)?
-                .value()
-                .to_string();
+        let token = cookies
+            .get("session")
+            .ok_or(AppError::Unauthorized)?
+            .value()
+            .to_string();
 
-            let user_id = validate_session(state, &token)
-                .await?
-                .ok_or(AppError::Unauthorized)?;
+        let user_id = validate_session(state, &token)
+            .await?
+            .ok_or(AppError::Unauthorized)?;
 
-            Ok(AuthUser { user_id })
-        }
+        Ok(AuthUser { user_id })
     }
 }
 

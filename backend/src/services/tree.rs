@@ -2,7 +2,10 @@ use crate::models::chess_move::{MoveNode, MoveTreeNode};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-pub async fn get_flat_moves(pool: &PgPool, repertoire_id: Uuid) -> Result<Vec<MoveNode>, sqlx::Error> {
+pub async fn get_flat_moves(
+    pool: &PgPool,
+    repertoire_id: Uuid,
+) -> Result<Vec<MoveNode>, sqlx::Error> {
     sqlx::query_as::<_, MoveNode>(
         r#"
         WITH RECURSIVE move_tree AS (
@@ -24,10 +27,7 @@ pub fn build_tree(flat: Vec<MoveNode>) -> Vec<MoveTreeNode> {
 
     let mut children_map: HashMap<Option<Uuid>, Vec<MoveNode>> = HashMap::new();
     for node in flat {
-        children_map
-            .entry(node.parent_id)
-            .or_default()
-            .push(node);
+        children_map.entry(node.parent_id).or_default().push(node);
     }
 
     fn build_children(
@@ -51,7 +51,10 @@ pub fn build_tree(flat: Vec<MoveNode>) -> Vec<MoveTreeNode> {
     build_children(None, &mut children_map)
 }
 
-pub async fn get_variant_names(pool: &PgPool, repertoire_id: Uuid) -> Result<Vec<String>, sqlx::Error> {
+pub async fn get_variant_names(
+    pool: &PgPool,
+    repertoire_id: Uuid,
+) -> Result<Vec<String>, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT DISTINCT variant_name FROM moves WHERE repertoire_id = $1 AND variant_name IS NOT NULL ORDER BY variant_name",
     )

@@ -109,13 +109,11 @@ async fn repertoire_stats(
 ) -> Result<Json<RepertoireStats>, AppError> {
     verify_ownership(&pool, id, auth.user_id).await?;
 
-    let move_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM moves WHERE repertoire_id = $1",
-    )
-    .bind(id)
-    .fetch_one(&pool)
-    .await
-    .unwrap_or(0);
+    let move_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM moves WHERE repertoire_id = $1")
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap_or(0);
 
     let due_count: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*) FROM moves m
@@ -234,12 +232,10 @@ async fn weakest(
 
     let mut result = Vec::new();
     for row in rows {
-        let move_node = sqlx::query_as::<_, MoveNode>(
-            "SELECT * FROM moves WHERE id = $1",
-        )
-        .bind(row.move_id)
-        .fetch_one(&pool)
-        .await?;
+        let move_node = sqlx::query_as::<_, MoveNode>("SELECT * FROM moves WHERE id = $1")
+            .bind(row.move_id)
+            .fetch_one(&pool)
+            .await?;
 
         let line = tree::get_line_to_root(&pool, row.move_id).await?;
 

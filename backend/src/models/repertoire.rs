@@ -8,6 +8,7 @@ pub struct Repertoire {
     pub name: String,
     pub color: String,
     #[serde(skip_serializing)]
+    #[allow(dead_code)] // loaded by SELECT *, never read in Rust
     pub user_id: Uuid,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
