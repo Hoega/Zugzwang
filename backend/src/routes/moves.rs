@@ -126,11 +126,10 @@ async fn update_move(
 
     // For variant_name: None means "don't change", Some("") means "clear it",
     // Some(name) means "set it"
-    let variant_name =
-        input
-            .variant_name
-            .as_deref()
-            .map(|v| if v.is_empty() { None } else { Some(v) });
+    let variant_name = input
+        .variant_name
+        .as_deref()
+        .map(|v| if v.is_empty() { None } else { Some(v) });
 
     let node = sqlx::query_as::<_, MoveNode>(
         r#"UPDATE moves SET
